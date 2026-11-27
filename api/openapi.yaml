@@ -395,6 +395,45 @@ paths:
         "409": {$ref: "#/components/responses/Error"}
         "422": {$ref: "#/components/responses/Error"}
         "502": {$ref: "#/components/responses/Error"}
+  /api/v1/archive/items:
+    get:
+      tags: [archive]
+      summary: What is archived, from every personal drive, newest first
+      description: >
+        Read from the drives, so no target is needed. At most 5000 items. A drive that cannot be read is under
+        errors and a record or manifest that cannot be used under problems; neither hides the rest.
+      responses:
+        "200":
+          description: The archive
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, problems, errors, targets, truncated]
+                properties:
+                  items: {type: array, items: {$ref: "#/components/schemas/ArchivedItem"}}
+                  problems:
+                    type: array
+                    items: {type: object, required: [acct, drive, path, error], properties: {acct: {type: string}, drive: {type: string}, path: {type: string}, error: {type: string}}}
+                  errors: {type: object, additionalProperties: {type: string}}
+                  targets:
+                    type: array
+                    description: The target each drive's manifest names, to offer connecting it
+                    items: {type: object, required: [acct, drive, endpoint, bucket, prefix], properties: {acct: {type: string}, drive: {type: string}, endpoint: {type: string}, bucket: {type: string}, prefix: {type: string}}}
+                  truncated: {type: boolean}
+  /api/v1/archive/thumb:
+    get:
+      tags: [archive]
+      summary: The thumbnail of an archived item
+      parameters:
+        - {$ref: "#/components/parameters/acct"}
+        - {$ref: "#/components/parameters/drive"}
+        - {name: id, in: query, required: true, schema: {type: string}}
+      responses:
+        "200": {description: The picture, content: {image/jpeg: {schema: {type: string, format: binary}}}}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "422": {$ref: "#/components/responses/Error"}
   /api/v1/archive/jobs:
     get:
       tags: [archive]
@@ -642,6 +681,26 @@ components:
         prefix: {type: string}
         region: {type: string}
         persistent: {type: boolean, description: False while sessions live in memory only}
+    ArchivedItem:
+      type: object
+      required: [acct, drive, id, originalPath, size, kind, modTime, archivedAt, placeholder, rebuilt, target, connected]
+      properties:
+        acct: {type: string}
+        drive: {type: string}
+        id: {type: string}
+        originalPath: {type: string}
+        size: {type: integer, format: int64}
+        mime: {type: string}
+        kind: {type: string, enum: [image, video]}
+        takenAt: {type: string, format: date-time}
+        modTime: {type: string, format: date-time}
+        archivedAt: {type: string, format: date-time}
+        width: {type: integer}
+        height: {type: integer}
+        placeholder: {type: boolean, description: The thumbnail is a stand-in}
+        rebuilt: {type: boolean, description: The record was recreated by a rescan}
+        target: {type: object, properties: {endpoint: {type: string}, bucket: {type: string}, prefix: {type: string}}}
+        connected: {type: boolean, description: It is in the connected target, so it can be restored or deleted}
     ArchiveJob:
       type: object
       required: [id, kind, state, created, items]

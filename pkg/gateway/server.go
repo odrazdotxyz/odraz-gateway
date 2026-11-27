@@ -21,6 +21,8 @@ import (
 	"github.com/odrazdotxyz/odraz-go-sdk/accounts"
 	"github.com/odrazdotxyz/odraz-go-sdk/files"
 
+	archive "github.com/odrazdotxyz/archive-companion"
+
 	"github.com/odrazdotxyz/odraz-gateway/internal/jobs"
 
 	_ "github.com/odrazdotxyz/odraz-go-sdk/vendors/nextcloud" // registers the "nextcloud" adapter
@@ -123,6 +125,8 @@ type account struct {
 	handle  *accounts.Handle // for what is not files: the avatar
 	client  files.Client
 	drives  map[string]files.FS
+	// browsers read the archive of a drive and remember its records (guarded by the session's mu)
+	browsers map[string]*archive.Browser
 }
 
 type session struct {
@@ -201,6 +205,8 @@ func New(cfg Config) *Server {
 	s.handle("DELETE /api/v1/archive/target", s.csrf(s.writes(s.authed(s.handleTargetDelete))))
 	s.handle("POST /api/v1/archive/target/check", s.csrf(s.writes(s.authed(s.handleTargetCheck))))
 
+	s.handle("GET /api/v1/archive/items", s.authed(s.handleArchiveItems))
+	s.handle("GET /api/v1/archive/thumb", s.authed(s.handleArchiveThumb))
 	s.handle("GET /api/v1/archive/jobs", s.authed(s.handleJobList))
 	s.handle("POST /api/v1/archive/jobs", s.csrf(s.writes(s.authed(s.handleJobCreate))))
 	s.handle("GET /api/v1/archive/jobs/{id}", s.authed(s.handleJobGet))

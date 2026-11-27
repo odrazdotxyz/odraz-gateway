@@ -40,13 +40,21 @@ func (b Backend) canonical() string {
 	return b.URL
 }
 
+// connected is the session's account for a backend.
+func (sess *session) connected(acct string) (*account, error) {
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	if a := sess.accts[acct]; a != nil {
+		return a, nil
+	}
+	return nil, fmt.Errorf("not connected to %q: %w", acct, odraz.ErrNotFound)
+}
+
 // archiveSource is a drive that can be archived from: one of the user's own, writable.
 func (s *Server) archiveSource(ctx context.Context, sess *session, acct, drive string) (archive.Source, error) {
-	sess.mu.Lock()
-	a := sess.accts[acct]
-	sess.mu.Unlock()
-	if a == nil {
-		return archive.Source{}, fmt.Errorf("not connected to %q: %w", acct, odraz.ErrNotFound)
+	a, err := sess.connected(acct)
+	if err != nil {
+		return archive.Source{}, err
 	}
 	drives, err := a.client.Drives(ctx)
 	if err != nil {
@@ -59,18 +67,23 @@ func (s *Server) archiveSource(ctx context.Context, sess *session, acct, drive s
 		if d.Kind != files.DrivePersonal || d.ReadOnly {
 			return archive.Source{}, fmt.Errorf("only your own drive can be archived from: %w", odraz.ErrPermission)
 		}
-		// Nextcloud calls every user's drive "personal": without the owner two users would share a name in a
-		// target, and could delete each other's files.
-		if a.backend.Vendor == "nextcloud" && d.OwnerID == "" {
-			return archive.Source{}, fmt.Errorf("the server does not say whose drive this is: %w", odraz.ErrUnsupported)
-		}
-		fs, err := s.openFS(ctx, sess, acct, drive)
-		if err != nil {
-			return archive.Source{}, err
-		}
-		return archive.Source{FS: fs, DriveKey: archive.DriveKey(a.backend.canonical(), d.OwnerID, d.ID)}, nil
+		return s.sourceOf(ctx, sess, a, d)
 	}
 	return archive.Source{}, fmt.Errorf("no drive %q: %w", drive, odraz.ErrNotFound)
+}
+
+// sourceOf names a personal drive for the archive.
+func (s *Server) sourceOf(ctx context.Context, sess *session, a *account, d files.Drive) (archive.Source, error) {
+	// Nextcloud calls every user's drive "personal": without the owner two users would share a name in a
+	// target, and could delete each other's files.
+	if a.backend.Vendor == "nextcloud" && d.OwnerID == "" {
+		return archive.Source{}, fmt.Errorf("the server does not say whose drive this is: %w", odraz.ErrUnsupported)
+	}
+	fs, err := s.openFS(ctx, sess, a.backend.ID, d.ID)
+	if err != nil {
+		return archive.Source{}, err
+	}
+	return archive.Source{FS: fs, DriveKey: archive.DriveKey(a.backend.canonical(), d.OwnerID, d.ID)}, nil
 }
 
 type driveRef struct{ acct, drive string }
