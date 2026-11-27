@@ -53,6 +53,11 @@ func parseBackend(v string) (gateway.Backend, error) {
 			be.Vendor = val
 		case "url":
 			be.URL = strings.TrimRight(val, "/")
+		case "canonical-url":
+			if !strings.HasPrefix(val, "http://") && !strings.HasPrefix(val, "https://") {
+				return be, fmt.Errorf("backend %q: canonical-url must start with http:// or https://", v)
+			}
+			be.CanonicalURL = strings.TrimRight(val, "/")
 		case "insecure":
 			b, err := strconv.ParseBool(val)
 			if err != nil {
@@ -60,7 +65,7 @@ func parseBackend(v string) (gateway.Backend, error) {
 			}
 			be.Insecure = b
 		default:
-			return be, fmt.Errorf("backend %q: unknown key %q (use id, vendor, url, insecure)", v, k)
+			return be, fmt.Errorf("backend %q: unknown key %q (use id, vendor, url, canonical-url, insecure)", v, k)
 		}
 	}
 	if be.Vendor != "opencloud" && be.Vendor != "nextcloud" {
@@ -85,7 +90,7 @@ func envBool(k string) bool { b, _ := strconv.ParseBool(env(k)); return b }
 func main() {
 	cfg := gateway.Config{WebFS: vanilla.FS()}
 	var bs backends
-	flag.Var(&bs, "backend", "a storage server: id=NAME,vendor=opencloud|nextcloud,url=URL[,insecure=true]; repeat for several (env ODRAZ_BACKENDS, separated by semicolons)")
+	flag.Var(&bs, "backend", "a storage server: id=NAME,vendor=opencloud|nextcloud,url=URL[,canonical-url=URL][,insecure=true]; repeat for several (env ODRAZ_BACKENDS, separated by semicolons)")
 	flag.StringVar(&cfg.Listen, "listen", orDefault(env("LISTEN"), "127.0.0.1:8080"), "address to listen on; env ODRAZ_LISTEN")
 	flag.StringVar(&cfg.PublicURL, "public-url", orDefault(env("PUBLIC_URL"), "http://localhost:8080"), "URL browsers use to reach the gateway (https in production: cookies are then Secure; also the OIDC callback base); env ODRAZ_PUBLIC_URL")
 	flag.StringVar(&cfg.ClientID, "client-id", orDefault(env("CLIENT_ID"), "odraz-gateway"), "OIDC client ID registered for the gateway in the identity provider; env ODRAZ_CLIENT_ID")

@@ -178,6 +178,12 @@ func (s *Server) Run(ctx context.Context) error {
 	for _, srv := range srvs {
 		_ = srv.Shutdown(sh)
 	}
+	// Jobs end after the servers, so no new one arrives, and get time to undo what they were doing.
+	jc, jobsDone := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer jobsDone()
+	if err := s.Close(jc); err != nil {
+		s.log.Warn("shutting down: jobs did not stop in time", "error", err.Error())
+	}
 	if first != nil && !errors.Is(first, http.ErrServerClosed) {
 		return first
 	}

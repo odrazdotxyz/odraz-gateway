@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -53,6 +54,14 @@ type target struct {
 	acc  accounts.Account
 	desc archive.TargetDescriptor
 	fs   files.FS
+
+	mu       sync.Mutex
+	archives map[driveRef]openArchive // see archiveFor
+}
+
+type openArchive struct {
+	source  files.FS
+	archive *archive.Archive
 }
 
 var (
@@ -214,6 +223,7 @@ func (s *Server) handleTargetPut(w http.ResponseWriter, r *http.Request, sess *s
 	sess.mu.Lock()
 	sess.target = &target{acc: acc, desc: desc, fs: fs}
 	sess.mu.Unlock()
+	s.stopJobs(sess.id) // they were started for the previous target or keys
 	s.persist(sess)
 	s.writeTarget(w, sess)
 }
@@ -223,6 +233,7 @@ func (s *Server) handleTargetDelete(w http.ResponseWriter, r *http.Request, sess
 	sess.mu.Lock()
 	sess.target = nil
 	sess.mu.Unlock()
+	s.stopJobs(sess.id)
 	if err := sess.store.Delete(r.Context(), targetID); err != nil {
 		writeError(w, err)
 		return

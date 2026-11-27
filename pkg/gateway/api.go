@@ -16,6 +16,10 @@ import (
 
 	odraz "github.com/odrazdotxyz/odraz-go-sdk"
 	"github.com/odrazdotxyz/odraz-go-sdk/files"
+
+	archive "github.com/odrazdotxyz/archive-companion"
+
+	"github.com/odrazdotxyz/odraz-gateway/internal/jobs"
 )
 
 // ---- JSON helpers and error mapping ----
@@ -42,6 +46,14 @@ var ownCodes = []struct {
 	{errTargetBlocked, http.StatusBadRequest, "target_blocked"},
 	{errTargetAuth, http.StatusUnprocessableEntity, "target_auth"},
 	{errTarget, http.StatusBadGateway, "target_error"},
+	{archive.ErrNotMedia, http.StatusUnsupportedMediaType, "not_media"},
+	{archive.ErrSourceChanged, http.StatusConflict, "source_changed"},
+	{archive.ErrNotVerified, http.StatusBadGateway, "not_verified"},
+	{archive.ErrWrongTarget, http.StatusConflict, "wrong_target"},
+	{archive.ErrBadRecord, http.StatusUnprocessableEntity, "bad_record"},
+	{archive.ErrManifest, http.StatusConflict, "manifest"},
+	{jobs.ErrBusy, http.StatusTooManyRequests, "busy"},
+	{errTooLarge, http.StatusRequestEntityTooLarge, "too_large"},
 }
 
 // statusFor maps the SDK's sentinel errors (always usable with errors.Is) to HTTP statuses.

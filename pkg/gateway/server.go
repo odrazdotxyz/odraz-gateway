@@ -21,6 +21,8 @@ import (
 	"github.com/odrazdotxyz/odraz-go-sdk/accounts"
 	"github.com/odrazdotxyz/odraz-go-sdk/files"
 
+	"github.com/odrazdotxyz/odraz-gateway/internal/jobs"
+
 	_ "github.com/odrazdotxyz/odraz-go-sdk/vendors/nextcloud" // registers the "nextcloud" adapter
 	_ "github.com/odrazdotxyz/odraz-go-sdk/vendors/opencloud" // registers the "opencloud" adapter
 )
@@ -31,6 +33,10 @@ type Backend struct {
 	ID     string // unique, e.g. "opencloud"; also the account ID
 	Vendor string // SDK adapter: "opencloud" or "nextcloud"
 	URL    string // e.g. https://localhost:9200
+	// CanonicalURL is the address every client of this server uses, where URL is another (an internal one,
+	// say). It is part of what names a drive in an archive target, so it must not change once files are
+	// archived. Empty means URL.
+	CanonicalURL string
 	// Insecure accepts this backend's self-signed certificate. Per backend and explicit: never a global switch.
 	Insecure bool
 }
@@ -97,6 +103,7 @@ type Server struct {
 
 	// openTarget opens a user's S3 target (openS3; tests put fakes in its place).
 	openTarget func(context.Context, accounts.SecretStore, accounts.Account) (files.FS, error)
+	jobs       *jobs.Runner // archive jobs, by session id
 
 	editMu sync.Mutex
 	edits  map[string]*editSession // open documents, by their unguessable id
@@ -150,6 +157,7 @@ func New(cfg Config) *Server {
 	}
 	s := &Server{cfg: cfg, store: cfg.Store, log: cfg.Logger, limits: cfg.Limits.withDefaults(), mux: http.NewServeMux(), sessions: map[string]*session{}, edits: map[string]*editSession{}}
 	s.openTarget = s.openS3
+	s.jobs = jobs.New(cfg.Archive.Workers, cfg.Archive.PerSession, maxUnfinished, keepJobs)
 	if p, ok := cfg.Store.(interface{ Persistent() bool }); ok {
 		s.persistent = p.Persistent()
 	}
@@ -192,6 +200,11 @@ func New(cfg Config) *Server {
 	s.handle("PUT /api/v1/archive/target", s.csrf(s.writes(s.authed(s.handleTargetPut))))
 	s.handle("DELETE /api/v1/archive/target", s.csrf(s.writes(s.authed(s.handleTargetDelete))))
 	s.handle("POST /api/v1/archive/target/check", s.csrf(s.writes(s.authed(s.handleTargetCheck))))
+
+	s.handle("GET /api/v1/archive/jobs", s.authed(s.handleJobList))
+	s.handle("POST /api/v1/archive/jobs", s.csrf(s.writes(s.authed(s.handleJobCreate))))
+	s.handle("GET /api/v1/archive/jobs/{id}", s.authed(s.handleJobGet))
+	s.handle("DELETE /api/v1/archive/jobs/{id}", s.csrf(s.writes(s.authed(s.handleJobCancel))))
 
 	s.handle("GET /api/v1/editor", s.authed(s.handleEditorGet))
 	s.handle("PUT /api/v1/editor", s.csrf(s.writes(s.authed(s.handleEditorPut))))
@@ -294,6 +307,7 @@ func (s *Server) forget(ctx context.Context, id string) {
 	s.mu.Lock()
 	delete(s.sessions, id)
 	s.mu.Unlock()
+	s.stopJobs(id)
 	if err := s.store.Delete(ctx, id); err != nil {
 		s.log.Error("session store: delete", "error", err.Error())
 	}
@@ -380,6 +394,7 @@ func (s *Server) newSession(w http.ResponseWriter) *session {
 	for id, old := range s.sessions { // forget expired sessions
 		if time.Since(old.created) > sessionTTL {
 			delete(s.sessions, id)
+			s.stopJobs(id)
 		}
 	}
 	_ = s.store.Sweep(context.Background(), time.Now().Add(-sessionTTL))

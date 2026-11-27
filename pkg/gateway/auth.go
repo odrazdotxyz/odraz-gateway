@@ -15,6 +15,8 @@ import (
 	"github.com/odrazdotxyz/odraz-go-sdk/accounts"
 	"github.com/odrazdotxyz/odraz-go-sdk/accounts/oidc"
 	"github.com/odrazdotxyz/odraz-go-sdk/files"
+
+	"github.com/odrazdotxyz/odraz-gateway/internal/jobs"
 )
 
 // hasOIDC: only the OpenCloud adapter has browser (OIDC) sign-in. Nextcloud needs its user_oidc app for
@@ -227,6 +229,7 @@ func (s *Server) handleDisconnect(w http.ResponseWriter, r *http.Request) {
 		delete(sess.accts, id)
 		left := len(sess.accts)
 		sess.mu.Unlock()
+		s.jobs.CancelWhere(sess.id, func(ref jobs.Ref) bool { return ref.Acct == id })
 		_ = sess.store.Delete(r.Context(), id)
 		if left == 0 {
 			s.dropSession(w, r)

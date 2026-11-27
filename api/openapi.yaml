@@ -16,7 +16,8 @@ info:
     **Errors.** Every error is JSON `{"error": "message", "code": "..."}` with a fitting HTTP status. `code` is one of
     `auth` 401, `permission` 403, `not_found` 404, `exists` 409, `not_empty` 409, `invalid_path` 400,
     `unsupported` 501, `blocked_by_proxy` 502, `too_large` 413, `rate_limited` 429, or `error`. The archive adds
-    `no_target` 409, `target_blocked` 400, `target_auth` 422 and `target_error` 502.
+    `no_target` 409, `target_blocked` 400, `target_auth` 422, `target_error` 502, `not_media` 415, `source_changed` 409, `not_verified`
+    502, `wrong_target` 409, `bad_record` 422, `manifest` 409 and `busy` 429; a job item can be `cancelled`.
 
     **Versioning.** `/api/v1` changes only in compatible ways (new fields, new routes). `/auth/*` and `/editor/*`
     are not part of the versioned API: the first is browser redirects, the second is called by the editor server.
@@ -394,6 +395,74 @@ paths:
         "409": {$ref: "#/components/responses/Error"}
         "422": {$ref: "#/components/responses/Error"}
         "502": {$ref: "#/components/responses/Error"}
+  /api/v1/archive/jobs:
+    get:
+      tags: [archive]
+      summary: This session's jobs, newest first
+      responses:
+        "200":
+          description: The jobs (finished ones are forgotten after an hour)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [jobs]
+                properties:
+                  jobs: {type: array, items: {$ref: "#/components/schemas/ArchiveJob"}}
+    post:
+      tags: [archive]
+      summary: Archive, restore, delete for good or rescan, as a job
+      description: >
+        The job goes on when the page is closed; poll it. It ends with the session, with a change of the target, and
+        when a server it works on is disconnected; running the same request again finishes the work. Only personal,
+        writable drives. A request with anything wrong in it is refused whole; a failure while an item is processed
+        is that item's, and the others go on. At most 16 MiB, 500 items, and 4 unfinished jobs per session.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, items]
+              properties:
+                kind: {type: string, enum: [archive, restore, delete, rescan]}
+                keepCopy: {type: boolean, description: "restore: leave the copy in the target"}
+                items:
+                  type: array
+                  minItems: 1
+                  maxItems: 500
+                  items:
+                    type: object
+                    required: [acct, drive]
+                    properties:
+                      acct: {type: string}
+                      drive: {type: string}
+                      path: {type: string, description: "archive: the file"}
+                      id: {type: string, description: "restore, delete: the archived item"}
+                      thumbnail: {type: string, format: byte, description: "archive: an image of the file, at most 2 MiB (a video frame, say)"}
+      responses:
+        "202": {description: Started, content: {application/json: {schema: {$ref: "#/components/schemas/ArchiveJob"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+        "413": {$ref: "#/components/responses/Error"}
+        "429": {$ref: "#/components/responses/Error"}
+  /api/v1/archive/jobs/{id}:
+    parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+    get:
+      tags: [archive]
+      summary: How a job stands
+      responses:
+        "200": {description: The job, content: {application/json: {schema: {$ref: "#/components/schemas/ArchiveJob"}}}}
+        "404": {$ref: "#/components/responses/Error"}
+    delete:
+      tags: [archive]
+      summary: Cancel a job
+      responses:
+        "200": {description: The job, content: {application/json: {schema: {$ref: "#/components/schemas/ArchiveJob"}}}}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
   /api/v1/editor:
     get:
       tags: [editor]
@@ -573,6 +642,33 @@ components:
         prefix: {type: string}
         region: {type: string}
         persistent: {type: boolean, description: False while sessions live in memory only}
+    ArchiveJob:
+      type: object
+      required: [id, kind, state, created, items]
+      properties:
+        id: {type: string}
+        kind: {type: string, enum: [archive, restore, delete, rescan]}
+        state: {type: string, enum: [queued, running, done, cancelled], description: done however the items ended}
+        created: {type: string, format: date-time}
+        items:
+          type: array
+          items:
+            type: object
+            required: [acct, drive, state, done, total]
+            properties:
+              acct: {type: string}
+              drive: {type: string}
+              path: {type: string}
+              id: {type: string}
+              state: {type: string, enum: [queued, running, done, failed, cancelled]}
+              stage: {type: string, enum: [uploading, verifying, saving, removing]}
+              done: {type: integer, format: int64}
+              total: {type: integer, format: int64}
+              error: {type: string}
+              code: {type: string}
+              result:
+                type: object
+                description: "archive: id. restore: path, copyKept. rescan: rebuilt, orphans [{key, reason}], problems [{path, error}]"
     EditorStatus:
       type: object
       required: [configured, locked, secretSet, provider, persistent]
