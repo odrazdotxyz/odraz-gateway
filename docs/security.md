@@ -8,6 +8,7 @@ What the gateway protects, how, and what it does **not** do. If you find a probl
   tokens): they open the user's files.
 * The **files** that stream through it.
 * A user's **editor secret**, if they set their own.
+* The **keys of a user's S3 archive target**, and the files archived there.
 
 The browser never sees any of them. It holds only an opaque session id.
 
@@ -80,6 +81,22 @@ from the environment is used. The address the editor names for a saved document 
 The editor's secret never reaches the browser, and the editor's two callback routes need an unguessable id **and** a
 valid HS256 token. Details: [editor.md](editor.md#security).
 
+## The archive target
+
+* The keys of a user's S3 bucket are kept where the other tokens are, the session store, and nowhere else: not in a
+  drive, a response or a log. They last as long as the session (12 hours), or until the user removes the target.
+  Messages that come back from a target have the keys blanked out.
+* Advise users to give a key that is limited to one bucket. It needs to delete file versions, or deleting an archived
+  item for good fails.
+* **SSRF.** The endpoint is user-supplied: it must be `https`, and a private, loopback, link-local or other internal
+  address is refused, checked on the address actually connected to (so DNS rebinding does not get around it) and with
+  no proxy from the environment. `-archive-allow-private` lifts both rules for **every** user: use it only where all
+  users are trusted with your network.
+* A wrong key is answered `target_auth` 422, not 401: it never signs anyone out.
+* The records on a drive are untrusted input; the library refuses one that names anything but its own item.
+* A drive's name in a bucket comes from the server's canonical address, the user's id on it and the drive's id, so users
+  sharing a bucket do not see each other's items. A shared **key** still lets its holders read the whole bucket.
+
 ## Limits and abuse
 
 Upload size (default 5 GiB), zip size (500 items), and per-address rate limits ([configuration.md](configuration.md#limits)).
@@ -102,6 +119,7 @@ credentials are not logged; error messages from storage servers can contain path
 | Password guessing | rate limit; app tokens, not passwords |
 | Someone with the session file | AES-256-GCM, key in the environment |
 | Malicious editor URL (SSRF) | internal addresses refused at connection time; no redirects |
+| Malicious archive endpoint (SSRF) | https only, internal addresses refused at connection time, no environment proxy |
 | Forged editor callback | unguessable id + signed token + origin check |
 | A malicious storage server | its answers are untrusted: sandboxed content, image-type allowlist, size limits on editor saves; it could still serve large or slow responses |
 | Embedding program installs a demo login | documented; absent from the product binary |

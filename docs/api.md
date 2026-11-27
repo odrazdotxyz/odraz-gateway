@@ -25,6 +25,18 @@ apart. This page is the tour.
 | `rate_limited` | 429 | with `Retry-After: 60` |
 | `unsupported` | 501 | the server cannot do it (for example video thumbnails on OpenCloud) |
 | `blocked_by_proxy` | 502 | a proxy or login gateway answered instead of the server |
+| `no_target` | 409 | no S3 target is connected |
+| `target_blocked` | 400 | the target's address is not allowed |
+| `target_auth` | 422 | the target refused the keys (the user is still signed in) |
+| `target_error` | 502 | the target failed in another way |
+| `not_media` | 415 | only photos and videos are archived |
+| `source_changed` | 409 | the file changed while it was archived; it was kept |
+| `not_verified` | 502 | a copy could not be verified; what it was made from was kept |
+| `wrong_target` | 409 | the item is in another target than the connected one |
+| `bad_record` | 422 | a record, id or thumbnail that cannot be used |
+| `manifest` | 409 | the drive's manifest cannot be read |
+| `busy` | 429 | too many unfinished jobs |
+| `cancelled` | | a job item that was stopped |
 
 ## A tour
 
@@ -61,10 +73,42 @@ curl -b jar -X DELETE -H 'X-Requested-With: odraz' 'localhost:8080/api/v1/entry?
 | `POST /api/v1/mkdir`, `move`, `copy` | `move`/`copy` take `from`, `to`, and `toAcct`/`toDrive` to cross drives or servers (streamed through the gateway: slower, not atomic) |
 | `DELETE /api/v1/entry` | `recursive=1` for folders |
 | `GET /api/v1/photos`, `/photos/config`, `PUT/DELETE /photos/folder` | the Photos section ([manifest.md](manifest.md)) |
+| `GET/PUT/DELETE /api/v1/archive/target`, `POST /archive/target/check` | the S3 bucket to archive to ([below](#the-archive)) |
+| `POST/GET /api/v1/archive/jobs`, `GET/DELETE /archive/jobs/{id}` | archive, restore, delete for good, rescan |
+| `GET /api/v1/archive/items`, `/archive/thumb` | what is archived, and its thumbnails |
 | `GET/PUT/DELETE /api/v1/editor`, `POST /editor/check`, `POST/GET /editor/session` | the document editor ([editor.md](editor.md)) |
 | `GET /healthz` | liveness |
 | `POST /auth/apptoken`, `/auth/disconnect`, `/auth/logout`, `GET /auth/login`, `/auth/callback` | signing in and out ([building-a-ui.md](building-a-ui.md)) |
 | `POST /auth/demo` | only if the embedding program installed a demo login hook; absent from `odraz-gateway` |
+
+## The archive
+
+Photos and videos on a **personal** drive can be moved to an S3 bucket the user owns, leaving a record and a thumbnail
+on the drive. The rules are those of the [archive-companion](https://github.com/odrazdotxyz/archive-companion/blob/main/docs/format.md)
+library: an original is removed only after its copy has been verified and recorded.
+
+```sh
+H='X-Requested-With: odraz'
+# 1. connect a bucket (the keys stay in the session; they are never returned)
+curl -b jar -X PUT -H "$H" localhost:8080/api/v1/archive/target \
+  -d '{"endpoint":"https://s3.eu-central-003.backblazeb2.com","region":"eu-central-003","bucket":"my-archive","accessKeyId":"...","secretAccessKey":"..."}'
+# 2. archive: a job, answered at once with 202
+curl -b jar -X POST -H "$H" localhost:8080/api/v1/archive/jobs \
+  -d '{"kind":"archive","items":[{"acct":"nextcloud","drive":"personal","path":"/Pictures/IMG_1.jpg"}]}'
+# 3. poll it, then look at the archive (no target needed for this)
+curl -b jar localhost:8080/api/v1/archive/jobs/<id>
+curl -b jar localhost:8080/api/v1/archive/items
+```
+
+* **Jobs** go on when the page is closed. Each item has its own state; one that fails does not stop the others. Poll
+  every second or so while a job is `queued` or `running`. Finished jobs are forgotten after an hour.
+* A job ends with the session, with a change or removal of the target, with the disconnection of a server it works on,
+  and with a restart of the gateway. Running the same request again finishes the work.
+* **Limits:** 500 items and 16 MiB per request, 4 unfinished jobs per session (queue larger selections in the page),
+  thumbnails of at most 2 MiB (about 33% more as base64). Send a `thumbnail` for videos: the gateway decodes none.
+* `restore` never overwrites: its result gives the path used. `keepCopy` leaves the copy in the bucket.
+* `delete` is for good: every version of the object is removed. Confirm with the user first.
+* Deleted originals stay in the storage server's trash bin, so no space is freed until that is emptied.
 
 ## Vendor differences you will meet
 

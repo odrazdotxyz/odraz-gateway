@@ -75,6 +75,12 @@ of concurrent sessions (a few KB each) and with open transfers (streamed, not bu
 proxy) and zip compression. A 1 vCPU / 256 MB host is enough for dozens of users. The bandwidth between the gateway
 and your storage servers is the real limit, and copying or moving across servers goes through it twice.
 
+**Archiving needs much more memory** than the rest: about 250 MiB for each of `-archive-workers` (default 2) while a
+large photo's thumbnail is made, so give a gateway that archives 1 GB, or lower the workers. Files stream from the
+storage server through the gateway to the bucket and back; nothing is written to disk. Run **one instance**. On a
+restart, jobs stop (the gateway gives them 30 s to undo what they were doing: allow that in your stop timeout) and
+running them again finishes the work.
+
 The **document editor is a different matter**: ONLYOFFICE Document Server wants about 4 GB of RAM for itself (vendor
 figure), and measured here it used about 340 MiB idle and peaked at about 1.2 GiB with a few documents. It does not
 run on a 500 MB host. The gateway only needs its URL and secret, so run the editor elsewhere. See [editor.md](editor.md).

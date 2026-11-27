@@ -56,6 +56,9 @@ By default sessions are kept in memory: restarting signs everyone out. For real 
   ([docs/manifest.md](docs/manifest.md)).
 * **Documents:** open `.docx .xlsx .pptx .odt .ods .odp .txt .csv` (and view `.pdf`) from any server in one
   ONLYOFFICE editor you run yourself, saved back to where they came from ([docs/editor.md](docs/editor.md)).
+* **Archive:** photos and videos moved to an S3 bucket the user owns, verified before the original is removed, with
+  a thumbnail kept on the drive; restore, permanent delete and rescan as background jobs
+  ([docs/api.md](docs/api.md#the-archive)).
 * **Operations:** structured logs with request ids, `/healthz`, rate limits, upload limits, graceful shutdown, a 9 MB
   non-root container image.
 

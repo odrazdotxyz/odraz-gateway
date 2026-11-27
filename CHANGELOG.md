@@ -5,6 +5,22 @@ All notable changes. The format follows [Keep a Changelog](https://keepachangelo
 
 ## [Unreleased]
 
+### Added
+
+- The archive API (`/api/v1/archive`): an S3 target per session, archive, restore, permanent delete and rescan as
+  background jobs, and browsing without a target (also in read-only mode). Flags `-archive-allow-private` and
+  `-archive-workers`; backend key `canonical-url`.
+- `Config.Archive`, `Backend.CanonicalURL`, `Server.Close`.
+
+### Changed
+
+- Go 1.26 is needed. `manifest.Section` can no longer be compared with `==`.
+- Backend ids may not start with `@`.
+
+### Fixed
+
+- Choosing or removing the Photos folder kept only the fields of the Photos section: other sections lost theirs.
+
 ## [0.1.0] - 2026-11-24
 
 First public version.

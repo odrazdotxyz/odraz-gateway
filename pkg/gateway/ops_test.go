@@ -212,6 +212,11 @@ func TestReadOnlyRefusesEveryChange(t *testing.T) {
 		{"DELETE", "/api/v1/photos/folder?acct=mem"},
 		{"PUT", "/api/v1/editor"},
 		{"DELETE", "/api/v1/editor"},
+		{"PUT", "/api/v1/archive/target"},
+		{"DELETE", "/api/v1/archive/target"},
+		{"POST", "/api/v1/archive/target/check"},
+		{"POST", "/api/v1/archive/jobs"},
+		{"DELETE", "/api/v1/archive/jobs/x"},
 	} {
 		status, body := do(c.method, c.path, "x")
 		if status != 403 || !strings.Contains(body, `"permission"`) {
@@ -223,5 +228,37 @@ func TestReadOnlyRefusesEveryChange(t *testing.T) {
 	}
 	if status, body := do("GET", "/api/v1/drives", ""); status != 200 || strings.Contains(body, `"readOnly":false`) {
 		t.Errorf("drives: %d %s, want every drive read-only", status, body)
+	}
+}
+
+// A read-only gateway shows the archive (the records and thumbnails are on the drives) and changes nothing.
+func TestReadOnlyBrowsesTheArchive(t *testing.T) {
+	r := newArchiveRig(t)
+	id := r.archived()
+	r.srv.cfg.ReadOnly = true
+	before := len(r.drive.Log())
+	if got, body := r.items(); len(got.Items) != 1 || got.Items[0].ID != id {
+		t.Errorf("items: %s", body)
+	}
+	for _, path := range []string{thumbPath + "?acct=mem&drive=personal&id=" + id, targetPath, jobsPath} {
+		if code, body := r.call("GET", path, nil); code != 200 {
+			t.Errorf("%s: %d %s", path, code, body)
+		}
+	}
+	for _, op := range r.drive.Log()[before:] {
+		if name, _, _ := strings.Cut(op, " "); name != "stat" && name != "list" && name != "read" {
+			t.Errorf("browsing changed the drive: %s", op)
+		}
+	}
+}
+
+// Request bodies, which carry the keys of a storage target, are never logged.
+func TestAccessLogHasNoTargetKeys(t *testing.T) {
+	r := newTargetRig(t)
+	if code, body := r.call("PUT", targetPath, targetBody("mine", goodSecret)); code != 200 {
+		t.Fatal(code, body)
+	}
+	if out := r.logs.String(); !strings.Contains(out, `"path":"/api/v1/archive/target"`) || strings.Contains(out, "MARKER") {
+		t.Errorf("log: %s", out)
 	}
 }

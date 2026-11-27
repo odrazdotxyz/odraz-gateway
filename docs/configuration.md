@@ -19,7 +19,8 @@ odraz-gateway [flags]
 |---|---|---|
 | `vendor` | yes | `opencloud` or `nextcloud` |
 | `url` | yes | `http://` or `https://`, no trailing slash needed |
-| `id` | no | unique name used in the API and the UI; default: the vendor. Two servers of one vendor need distinct ids |
+| `canonical-url` | no | the address every client of this server uses, where `url` is another (an internal Docker name, say). It names the drives in archive targets: **never change it, or `url` without it, once files are archived** |
+| `id` | no | unique name used in the API and the UI; default: the vendor. Two servers of one vendor need distinct ids; it may not start with `@` |
 | `insecure` | no | `true` accepts **this server's** self-signed certificate. Default `false`. There is no global switch |
 
 At least one backend is required. Example: `ODRAZ_BACKENDS='id=work,vendor=opencloud,url=https://cloud.example.com;id=home,vendor=nextcloud,url=https://nc.example.com'`
@@ -61,7 +62,8 @@ make it a public client (PKCE, no client secret). Nextcloud signs in with app pa
 
 `-read-only` (`ODRAZ_READ_ONLY=1`) turns the gateway into a viewer: browsing, previews, downloads and zips work, the
 editor opens documents in view mode, and everything that changes something is refused with `403 permission`
-(upload, new folder, rename, move, copy, delete, Photos folder choice, a user's own editor settings). Every drive is
+(upload, new folder, rename, move, copy, delete, Photos folder choice, a user's own editor settings, an archive
+target and archive jobs). The archive can still be browsed. Every drive is
 reported `readOnly`, so a UI greys the actions out. It is for showcases and kiosks; it adds to, and never relaxes,
 what the backends themselves allow. Signing in and out still work.
 
@@ -76,6 +78,18 @@ what the backends themselves allow. Signing in and out still work.
 Rate limits are per gateway process and per address: a guard against floods and password guessing, not a replacement
 for your reverse proxy's limits. A zip is limited to 500 items. The server has a 10 s header timeout and a 2 min idle
 timeout; there is no overall read or write timeout because uploads and downloads can be large.
+
+## Archive
+
+See [api.md](api.md#the-archive).
+
+| Flag | Variable | Default | |
+|---|---|---|---|
+| `-archive-allow-private` | `ODRAZ_ARCHIVE_ALLOW_PRIVATE` | off | let **users'** S3 targets be at private addresses, over `http` too (a MinIO on your network) |
+| `-archive-workers` | `ODRAZ_ARCHIVE_WORKERS` | 2 | items archived or restored at once, for everyone. Each can take about 250 MiB of memory. One session uses one at a time |
+
+**Run one gateway instance** if you use the archive: two must never work on the same file at once, and jobs live in
+one process.
 
 ## Document editor
 
@@ -98,4 +112,4 @@ address. `/healthz` is not logged. Cookies, headers, bodies and credentials are 
 ## As a library
 
 `gateway.Config` mirrors all of this (`Backends`, `PublicURL`, `ClientID`, `Listen`, `TrustProxy`, `Limits`, `Store`,
-`ReadOnly`, `Middleware`, `Office`, `WebDir`, `WebFS`, `Logger`) plus `DemoLogin`, which only a program that embeds the gateway can set.
+`ReadOnly`, `Middleware`, `Office`, `Archive`, `WebDir`, `WebFS`, `Logger`) plus `DemoLogin`, which only a program that embeds the gateway can set.
