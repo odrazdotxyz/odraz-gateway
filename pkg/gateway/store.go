@@ -42,6 +42,7 @@ type SessionData struct {
 	Created  time.Time       `json:"created"`
 	Accounts []AccountRecord `json:"accounts,omitempty"`
 	Pending  *PendingLogin   `json:"pending,omitempty"`
+	Target   *TargetRecord   `json:"target,omitempty"` // the S3 bucket to archive to
 	// The user's own editor server. The secret is as sensitive as the tokens: it is only ever stored in a Store.
 	OfficeURL    string `json:"officeUrl,omitempty"`
 	OfficeSecret string `json:"officeSecret,omitempty"`

@@ -72,6 +72,8 @@ type Config struct {
 	Logger     *slog.Logger // default: JSON lines to stderr
 	// Office configures the document editor (see OfficeConfig). Leave it empty and users may set their own.
 	Office OfficeConfig
+	// Archive configures archiving to users' S3 targets (see ArchiveConfig).
+	Archive ArchiveConfig
 }
 
 // Server is the gateway's http.Handler.
@@ -92,6 +94,9 @@ type Server struct {
 	routes []string // every API route pattern ("GET /api/v1/me"), for the test that keeps api/openapi.yaml in step
 
 	manifests sync.Map // the *sync.Mutex of each drive's manifest (lockManifest)
+
+	// openTarget opens a user's S3 target (openS3; tests put fakes in its place).
+	openTarget func(context.Context, accounts.SecretStore, accounts.Account) (files.FS, error)
 
 	editMu sync.Mutex
 	edits  map[string]*editSession // open documents, by their unguessable id
@@ -122,6 +127,7 @@ type session struct {
 	pendAcc accounts.Account
 	pendBE  Backend
 	office  officeSettings // the user's own editor server (memory only, like the session)
+	target  *target        // the S3 bucket to archive to, if one is connected
 	created time.Time
 }
 
@@ -136,7 +142,14 @@ func New(cfg Config) *Server {
 	if cfg.Store == nil {
 		cfg.Store = NewMemoryStore()
 	}
+	if cfg.Archive.Workers <= 0 {
+		cfg.Archive.Workers = 2
+	}
+	if cfg.Archive.PerSession <= 0 {
+		cfg.Archive.PerSession = 1
+	}
 	s := &Server{cfg: cfg, store: cfg.Store, log: cfg.Logger, limits: cfg.Limits.withDefaults(), mux: http.NewServeMux(), sessions: map[string]*session{}, edits: map[string]*editSession{}}
+	s.openTarget = s.openS3
 	if p, ok := cfg.Store.(interface{ Persistent() bool }); ok {
 		s.persistent = p.Persistent()
 	}
@@ -174,6 +187,11 @@ func New(cfg Config) *Server {
 	s.handle("POST /api/v1/move", s.csrf(s.writes(s.authed(s.handleMove))))
 	s.handle("POST /api/v1/copy", s.csrf(s.writes(s.authed(s.handleCopy))))
 	s.handle("DELETE /api/v1/entry", s.csrf(s.writes(s.authed(s.handleDelete))))
+
+	s.handle("GET /api/v1/archive/target", s.authed(s.handleTargetGet))
+	s.handle("PUT /api/v1/archive/target", s.csrf(s.writes(s.authed(s.handleTargetPut))))
+	s.handle("DELETE /api/v1/archive/target", s.csrf(s.writes(s.authed(s.handleTargetDelete))))
+	s.handle("POST /api/v1/archive/target/check", s.csrf(s.writes(s.authed(s.handleTargetCheck))))
 
 	s.handle("GET /api/v1/editor", s.authed(s.handleEditorGet))
 	s.handle("PUT /api/v1/editor", s.csrf(s.writes(s.authed(s.handleEditorPut))))
@@ -293,6 +311,9 @@ func (s *Server) persist(sess *session) {
 	if sess.pending != nil {
 		d.Pending = &PendingLogin{Backend: sess.pendBE.ID, Account: sess.pendAcc, OIDC: sess.pending}
 	}
+	if sess.target != nil {
+		d.Target = &TargetRecord{Account: sess.target.acc}
+	}
 	sess.mu.Unlock()
 	if err := s.store.Save(context.Background(), &d); err != nil {
 		s.log.Error("session store: save", "error", err.Error())
@@ -322,6 +343,9 @@ func (s *Server) restore(ctx context.Context, id string) *session {
 			continue
 		}
 		sess.accts[be.ID] = a
+	}
+	if d.Target != nil {
+		s.restoreTarget(ctx, sess, *d.Target)
 	}
 	if d.Pending != nil {
 		if be, ok := s.backend(d.Pending.Backend); ok {

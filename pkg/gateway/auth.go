@@ -219,6 +219,10 @@ func (s *Server) signInPassword(ctx context.Context, sess *session, be Backend, 
 func (s *Server) handleDisconnect(w http.ResponseWriter, r *http.Request) {
 	if sess := s.lookup(r); sess != nil {
 		id := r.URL.Query().Get("backend")
+		if strings.HasPrefix(id, "@") { // the gateway's own account ids
+			writeError(w, fmt.Errorf("unknown backend: %w", odraz.ErrInvalidPath))
+			return
+		}
 		sess.mu.Lock()
 		delete(sess.accts, id)
 		left := len(sess.accts)

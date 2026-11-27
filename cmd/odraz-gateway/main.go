@@ -72,6 +72,9 @@ func parseBackend(v string) (gateway.Backend, error) {
 	if be.ID == "" {
 		be.ID = be.Vendor
 	}
+	if strings.HasPrefix(be.ID, "@") {
+		return be, fmt.Errorf("backend %q: an id may not start with @", v)
+	}
 	return be, nil
 }
 
@@ -98,6 +101,9 @@ func main() {
 	flag.BoolVar(&cfg.Office.AllowPrivate, "office-allow-private", envBool("OFFICE_ALLOW_PRIVATE"), "let users' own editor URLs point at private addresses (Docker); env ODRAZ_OFFICE_ALLOW_PRIVATE")
 	flag.StringVar(&cfg.Office.GatewayURL, "office-gateway-url", env("OFFICE_GATEWAY_URL"), "where the editor reaches this gateway if not the public URL; env ODRAZ_OFFICE_GATEWAY_URL")
 	flag.StringVar(&cfg.Office.Listen, "office-listen", env("OFFICE_LISTEN"), "serve only the editor's callback routes on this extra address; env ODRAZ_OFFICE_LISTEN")
+	flag.BoolVar(&cfg.Archive.AllowPrivate, "archive-allow-private", envBool("ARCHIVE_ALLOW_PRIVATE"), "let users' S3 archive targets be at private addresses, over http too (a MinIO on your network); env ODRAZ_ARCHIVE_ALLOW_PRIVATE")
+	workers, _ := strconv.Atoi(env("ARCHIVE_WORKERS"))
+	flag.IntVar(&cfg.Archive.Workers, "archive-workers", workers, "items archived or restored at once, for everyone (default 2; about 250 MiB of memory each); env ODRAZ_ARCHIVE_WORKERS")
 	healthcheck := flag.Bool("healthcheck", false, "probe a running gateway at -listen (for the container's HEALTHCHECK, which has no curl) and exit 0 if it is healthy")
 	flag.Parse()
 	if *healthcheck {

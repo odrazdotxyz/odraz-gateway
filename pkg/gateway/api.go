@@ -31,8 +31,26 @@ func writeErr(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]any{"error": msg})
 }
 
+// ownCodes are the failures with a status and code of their own. They are looked at before the SDK's sentinels,
+// which they may wrap.
+var ownCodes = []struct {
+	err    error
+	status int
+	name   string
+}{
+	{errNoTarget, http.StatusConflict, "no_target"},
+	{errTargetBlocked, http.StatusBadRequest, "target_blocked"},
+	{errTargetAuth, http.StatusUnprocessableEntity, "target_auth"},
+	{errTarget, http.StatusBadGateway, "target_error"},
+}
+
 // statusFor maps the SDK's sentinel errors (always usable with errors.Is) to HTTP statuses.
 func statusFor(err error) int {
+	for _, c := range ownCodes {
+		if errors.Is(err, c.err) {
+			return c.status
+		}
+	}
 	switch {
 	case errors.Is(err, odraz.ErrAuth):
 		return http.StatusUnauthorized
@@ -58,6 +76,11 @@ func statusFor(err error) int {
 
 // codeFor names the error kind so the page can react without parsing messages.
 func codeFor(err error) string {
+	for _, c := range ownCodes {
+		if errors.Is(err, c.err) {
+			return c.name
+		}
+	}
 	for _, c := range []struct {
 		err  error
 		name string

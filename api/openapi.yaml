@@ -15,7 +15,8 @@ info:
 
     **Errors.** Every error is JSON `{"error": "message", "code": "..."}` with a fitting HTTP status. `code` is one of
     `auth` 401, `permission` 403, `not_found` 404, `exists` 409, `not_empty` 409, `invalid_path` 400,
-    `unsupported` 501, `blocked_by_proxy` 502, `too_large` 413, `rate_limited` 429, or `error`.
+    `unsupported` 501, `blocked_by_proxy` 502, `too_large` 413, `rate_limited` 429, or `error`. The archive adds
+    `no_target` 409, `target_blocked` 400, `target_auth` 422 and `target_error` 502.
 
     **Versioning.** `/api/v1` changes only in compatible ways (new fields, new routes). `/auth/*` and `/editor/*`
     are not part of the versioned API: the first is browser redirects, the second is called by the editor server.
@@ -26,6 +27,7 @@ tags:
   - {name: files, description: Drives and files}
   - {name: photos, description: The Photos section}
   - {name: editor, description: The document editor}
+  - {name: archive, description: Archiving photos and videos to an S3 bucket}
   - {name: ops, description: Operations}
 security:
   - session: []
@@ -341,6 +343,57 @@ paths:
       parameters: [{$ref: "#/components/parameters/acct"}, {$ref: "#/components/parameters/drive"}]
       responses:
         "200": {description: Done, content: {application/json: {schema: {$ref: "#/components/schemas/Ok"}}}}
+  /api/v1/archive/target:
+    get:
+      tags: [archive]
+      summary: The connected storage target, without its keys
+      responses:
+        "200": {description: The target, content: {application/json: {schema: {$ref: "#/components/schemas/ArchiveTarget"}}}}
+    put:
+      tags: [archive]
+      summary: Try a storage target and use it
+      description: >
+        The target is saved only if a file can be written, verified and removed for good; a failure keeps the
+        previous one. The keys last as long as the session. Unless the operator allows private addresses the
+        endpoint must be https and public.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [bucket, accessKeyId, secretAccessKey]
+              properties:
+                endpoint: {type: string, description: Empty for AWS, example: "https://s3.eu-central-003.backblazeb2.com"}
+                region: {type: string}
+                bucket: {type: string}
+                prefix: {type: string}
+                pathStyle: {type: boolean}
+                accessKeyId: {type: string, writeOnly: true}
+                secretAccessKey: {type: string, writeOnly: true}
+      responses:
+        "200": {description: Saved, content: {application/json: {schema: {$ref: "#/components/schemas/ArchiveTarget"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "422": {$ref: "#/components/responses/Error"}
+        "502": {$ref: "#/components/responses/Error"}
+    delete:
+      tags: [archive]
+      summary: Forget the target and its keys
+      description: Nothing in the bucket is touched.
+      responses:
+        "200": {description: Done, content: {application/json: {schema: {$ref: "#/components/schemas/ArchiveTarget"}}}}
+        "403": {$ref: "#/components/responses/Error"}
+  /api/v1/archive/target/check:
+    post:
+      tags: [archive]
+      summary: Does the connected target still work?
+      responses:
+        "200": {description: It works, content: {application/json: {schema: {$ref: "#/components/schemas/ArchiveTarget"}}}}
+        "403": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+        "422": {$ref: "#/components/responses/Error"}
+        "502": {$ref: "#/components/responses/Error"}
   /api/v1/editor:
     get:
       tags: [editor]
@@ -510,6 +563,16 @@ components:
         modTime: {type: string, format: date-time}
         mime: {type: string}
         kind: {type: string, enum: [image, video]}
+    ArchiveTarget:
+      type: object
+      required: [configured, persistent]
+      properties:
+        configured: {type: boolean}
+        endpoint: {type: string}
+        bucket: {type: string}
+        prefix: {type: string}
+        region: {type: string}
+        persistent: {type: boolean, description: False while sessions live in memory only}
     EditorStatus:
       type: object
       required: [configured, locked, secretSet, provider, persistent]
