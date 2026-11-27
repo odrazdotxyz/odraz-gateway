@@ -91,6 +91,8 @@ type Server struct {
 
 	routes []string // every API route pattern ("GET /api/v1/me"), for the test that keeps api/openapi.yaml in step
 
+	manifests sync.Map // the *sync.Mutex of each drive's manifest (lockManifest)
+
 	editMu sync.Mutex
 	edits  map[string]*editSession // open documents, by their unguessable id
 }

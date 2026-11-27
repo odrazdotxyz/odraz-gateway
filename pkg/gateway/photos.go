@@ -129,7 +129,15 @@ func (s *Server) handlePhotosSet(w http.ResponseWriter, r *http.Request, sess *s
 		writeError(w, fmt.Errorf("%s is a file, not a folder: %w", folder, odraz.ErrInvalidPath))
 		return
 	}
-	err = manifest.SetSection(r.Context(), fs, manifest.Photos, manifest.Section{Folder: folder, HideInFiles: q.Get("hide") == "1"})
+	unlock := s.lockManifest(q.Get("acct"), q.Get("drive"))
+	defer unlock()
+	// Only the two choices change: what another client added to the section stays.
+	err = manifest.Update(r.Context(), fs, func(m *manifest.Manifest) error {
+		sec := m.Sections[manifest.Photos]
+		sec.Folder, sec.HideInFiles = folder, q.Get("hide") == "1"
+		m.Sections[manifest.Photos] = sec
+		return nil
+	})
 	reply(w, manifestErr(err))
 }
 
@@ -137,9 +145,21 @@ func (s *Server) handlePhotosSet(w http.ResponseWriter, r *http.Request, sess *s
 func (s *Server) handlePhotosUnset(w http.ResponseWriter, r *http.Request, sess *session) {
 	fs, err := s.fsFor(r, sess)
 	if err == nil {
+		unlock := s.lockManifest(r.URL.Query().Get("acct"), r.URL.Query().Get("drive"))
+		defer unlock()
 		err = manifestErr(manifest.RemoveSection(r.Context(), fs, manifest.Photos))
 	}
 	reply(w, err)
+}
+
+// lockManifest waits for the drive's manifest and returns how to release it. A manifest is read, changed and
+// written back, so two writers at once would lose one change. The lock is per backend and drive id: users whose
+// drives share an id merely take turns too.
+func (s *Server) lockManifest(acct, drive string) (unlock func()) {
+	v, _ := s.manifests.LoadOrStore(acct+"\x00"+drive, &sync.Mutex{})
+	mu := v.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
 }
 
 // manifestErr turns "the manifest is from a newer client / broken" into a clear conflict, not a 500.

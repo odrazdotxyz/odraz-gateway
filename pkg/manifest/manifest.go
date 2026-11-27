@@ -37,18 +37,96 @@ const (
 )
 
 // Section names.
-const Photos = "photos"
+const (
+	Photos  = "photos"
+	Archive = "archive" // where the drive's archive is (see the archive-companion library)
+)
 
 // Section maps a section of the app onto a folder of this drive.
 type Section struct {
 	Folder      string `json:"folder"`      // absolute path inside the drive, e.g. "/Pictures/Camera Roll"
 	HideInFiles bool   `json:"hideInFiles"` // do not list the folder in the plain file views
+	// Extra holds the fields this code does not know, all of them for a section
+	// without a folder. They are written back as they were.
+	Extra map[string]json.RawMessage `json:"-"`
 }
 
 // Manifest is the file's content.
 type Manifest struct {
 	Version  int                `json:"version"`
 	Sections map[string]Section `json:"sections"`
+	// Extra holds the top-level fields this code does not know.
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON keeps what it does not know in Extra.
+func (s *Section) UnmarshalJSON(data []byte) error {
+	var all map[string]json.RawMessage
+	if err := json.Unmarshal(data, &all); err != nil {
+		return err
+	}
+	*s = Section{}
+	// "folder" and "hideInFiles" are a folder section's; one without a folder
+	// is another kind and keeps every field untouched.
+	var folder string
+	if json.Unmarshal(all["folder"], &folder) == nil && folder != "" {
+		if raw, ok := all["hideInFiles"]; ok {
+			if err := json.Unmarshal(raw, &s.HideInFiles); err != nil {
+				return err
+			}
+		}
+		s.Folder = folder
+		delete(all, "folder")
+		delete(all, "hideInFiles")
+	}
+	if len(all) > 0 {
+		s.Extra = all
+	}
+	return nil
+}
+
+// MarshalJSON writes the unknown fields back; a known field that is set wins.
+func (s Section) MarshalJSON() ([]byte, error) {
+	out := map[string]any{}
+	for k, v := range s.Extra {
+		out[k] = v
+	}
+	if s.Folder != "" {
+		out["folder"], out["hideInFiles"] = s.Folder, s.HideInFiles
+	} else if s.HideInFiles {
+		out["hideInFiles"] = true
+	}
+	return json.Marshal(out)
+}
+
+// UnmarshalJSON keeps what it does not know in Extra.
+func (m *Manifest) UnmarshalJSON(data []byte) error {
+	type plain Manifest
+	var p plain
+	if err := json.Unmarshal(data, &p); err != nil {
+		return err
+	}
+	var all map[string]json.RawMessage
+	if err := json.Unmarshal(data, &all); err != nil {
+		return err
+	}
+	delete(all, "version")
+	delete(all, "sections")
+	*m = Manifest(p)
+	if len(all) > 0 {
+		m.Extra = all
+	}
+	return nil
+}
+
+// MarshalJSON writes the unknown fields back.
+func (m Manifest) MarshalJSON() ([]byte, error) {
+	out := map[string]any{}
+	for k, v := range m.Extra {
+		out[k] = v
+	}
+	out["version"], out["sections"] = m.Version, m.Sections
+	return json.Marshal(out)
 }
 
 // ErrUnreadable means the manifest exists but cannot be used (invalid JSON, or a newer version).
@@ -91,8 +169,8 @@ func Read(ctx context.Context, fs files.FS) (Manifest, error) {
 	return m, nil
 }
 
-// Update reads the manifest, lets change edit it, and writes it back. If no sections are left the manifest
-// file is removed (and the .odraz folder too when it is empty), so a drive the user has "unset" is clean again.
+// Update reads the manifest, lets change edit it, and writes it back, keeping what this code does not know.
+// If no sections (and no unknown fields) are left the manifest file is removed (and the .odraz folder too when it is empty), so a drive the user has "unset" is clean again.
 func Update(ctx context.Context, fs files.FS, change func(*Manifest) error) error {
 	m, err := Read(ctx, fs)
 	if err != nil {
@@ -101,7 +179,7 @@ func Update(ctx context.Context, fs files.FS, change func(*Manifest) error) erro
 	if err := change(&m); err != nil {
 		return err
 	}
-	if len(m.Sections) == 0 {
+	if len(m.Sections) == 0 && len(m.Extra) == 0 {
 		if err := fs.Delete(ctx, Path, false); err != nil && !errors.Is(err, odraz.ErrNotFound) {
 			return err
 		}

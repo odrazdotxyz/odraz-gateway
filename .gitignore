@@ -4,3 +4,6 @@
 /screenshots/
 scripts/node_modules/
 scripts/package-lock.json
+# local development against unreleased modules
+go.work
+go.work.sum

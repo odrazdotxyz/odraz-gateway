@@ -20,7 +20,7 @@ no server of ours, and it moves with the data.
 | Field | Meaning |
 |---|---|
 | `version` | Format version. This document is version 1. |
-| `sections.<name>` | One entry per section of the app. Defined: `photos`. Unknown names must be kept as they are. |
+| `sections.<name>` | One entry per section of the app. Defined: `photos`, `archive`. Unknown names, and unknown fields anywhere in the file, must be kept as they are. |
 | `folder` | Absolute path of a folder in this drive (not `/`, not under `/.odraz`). |
 | `hideInFiles` | If true, plain file views do not list that folder. It is a view setting: the folder is never moved or renamed, and a "show hidden" switch reveals it. |
 
@@ -36,6 +36,12 @@ no server of ours, and it moves with the data.
 5. **Removing the last section deletes the manifest** (and `/.odraz` if it is then empty), so an unset drive is
    clean again.
 6. **Only the owner's drives.** A read-only drive cannot hold a manifest; clients use the defaults for it.
+
+## The archive section
+
+`sections.archive` is `{"endpoint", "bucket", "prefix"}`: the S3 bucket this drive's photos were last archived to,
+so another device knows which one to ask the user to connect. It holds no credentials. It is written by the
+[archive-companion](https://github.com/odrazdotxyz/archive-companion) library.
 
 ## The Photos section
 

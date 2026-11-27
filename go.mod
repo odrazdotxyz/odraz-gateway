@@ -1,6 +1,6 @@
 module github.com/odrazdotxyz/odraz-gateway
 
-go 1.23
+go 1.26.0
 
 require github.com/odrazdotxyz/odraz-go-sdk v0.0.0-20261123170732-58bb06a95044
 

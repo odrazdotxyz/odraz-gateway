@@ -3,3 +3,6 @@
 scripts/node_modules
 screenshots
 docs/*.png
+# local development against unreleased modules
+go.work
+go.work.sum

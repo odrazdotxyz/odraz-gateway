@@ -95,7 +95,7 @@ func TestSetReadRemoveRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	m, err := Read(ctx, d)
-	if err != nil || m.Sections[Photos] != (Section{Folder: "/Pictures/Camera Roll", HideInFiles: true}) {
+	if got := m.Sections[Photos]; err != nil || got.Folder != "/Pictures/Camera Roll" || !got.HideInFiles || got.Extra != nil {
 		t.Fatalf("Read = %+v, %v", m, err)
 	}
 	if !strings.Contains(string(d.files[Path]), `"version": 1`) {
