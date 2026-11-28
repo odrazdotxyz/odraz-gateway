@@ -93,6 +93,8 @@ valid HS256 token. Details: [editor.md](editor.md#security).
   no proxy from the environment. `-archive-allow-private` lifts both rules for **every** user: use it only where all
   users are trusted with your network.
 * A wrong key is answered `target_auth` 422, not 401: it never signs anyone out.
+* **Sharing the gateway.** Job limits are per user (the drive), not per session, with bounds for everyone together,
+  and a hung server or target is cut off. Someone with several accounts has several shares.
 * The records on a drive are untrusted input; the library refuses one that names anything but its own item.
 * A drive's name in a bucket comes from the server's canonical address, the user's id on it and the drive's id, so users
   sharing a bucket do not see each other's items. A shared **key** still lets its holders read the whole bucket.

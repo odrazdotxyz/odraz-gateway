@@ -54,6 +54,7 @@ var ownCodes = []struct {
 	{archive.ErrManifest, http.StatusConflict, "manifest"},
 	{jobs.ErrBusy, http.StatusTooManyRequests, "busy"},
 	{errTooLarge, http.StatusRequestEntityTooLarge, "too_large"},
+	{errTimedOut, http.StatusGatewayTimeout, "timed_out"},
 }
 
 // statusFor maps the SDK's sentinel errors (always usable with errors.Is) to HTTP statuses.

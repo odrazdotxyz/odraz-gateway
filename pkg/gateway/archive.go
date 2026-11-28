@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sync"
 	"time"
 
 	odraz "github.com/odrazdotxyz/odraz-go-sdk"
@@ -24,13 +25,34 @@ const (
 	maxJobBody      = 16 << 20
 	maxJobItems     = 500
 	maxThumbnail    = 2 << 20
-	maxUnfinished   = 4         // jobs per session
+	maxUnfinished   = 4         // jobs per session, and per user whatever the sessions
+	maxAllJobs      = 100       // unfinished jobs of everyone
+	maxQueuedThumbs = 128 << 20 // memory of the thumbnails waiting, for everyone
+	maxUserThumbs   = 32 << 20  // and for one user
 	keepJobs        = time.Hour // after they end
 	maxReported     = 200       // orphans or problems of one rescan
 	shutdownTimeout = 30 * time.Second
 )
 
-var errTooLarge = errors.New("the request is larger than this gateway accepts")
+// How long one stage of an item may take: a fixed time, and the time its size takes at the slowest rate that is
+// let finish. It frees the workers from a server or target that hangs.
+const (
+	stageTime  = 10 * time.Minute
+	slowest    = 256 << 10 // bytes per second
+	rescanTime = 2 * time.Hour
+)
+
+func itemBudget(kind, _ string, size int64) time.Duration {
+	if kind == "rescan" {
+		return rescanTime
+	}
+	return stageTime + time.Duration(max(size, 0)/slowest)*time.Second
+}
+
+var (
+	errTooLarge = errors.New("the request is larger than this gateway accepts")
+	errTimedOut = errors.New("it took too long, so it was stopped")
+)
 
 // canonical is the address every client of the server uses: it is part of what names a drive in a target.
 func (b Backend) canonical() string {
@@ -90,27 +112,28 @@ type driveRef struct{ acct, drive string }
 
 // archiveFor is the archive of one drive into the target t. It is kept with the target, as it remembers the
 // records it has read; a reconnected server gets a new one.
-func (s *Server) archiveFor(ctx context.Context, sess *session, t *target, ref driveRef) (*archive.Archive, error) {
+func (s *Server) archiveFor(ctx context.Context, sess *session, t *target, ref driveRef) (openArchive, error) {
+	none := openArchive{}
 	src, err := s.archiveSource(ctx, sess, ref.acct, ref.drive)
 	if err != nil {
-		return nil, err
+		return none, err
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if c, ok := t.archives[ref]; ok && c.source == src.FS {
-		return c.archive, nil
+		return c, nil
 	}
 	id, _ := sess.store.Get(ctx, targetID, accounts.SecretUsername)
 	secret, _ := sess.store.Get(ctx, targetID, accounts.SecretPassword)
 	a, err := archive.New(src, archive.Target{FS: guardTarget(t.fs, string(secret), string(id)), Descriptor: t.desc}, archive.Options{})
 	if err != nil {
-		return nil, err
+		return none, err
 	}
 	if t.archives == nil {
 		t.archives = map[driveRef]openArchive{}
 	}
-	t.archives[ref] = openArchive{src.FS, a}
-	return a, nil
+	t.archives[ref] = openArchive{src.FS, src.DriveKey, a}
+	return t.archives[ref], nil
 }
 
 type jobRequest struct {
@@ -161,9 +184,11 @@ func (q jobRequest) check() error {
 }
 
 // task is the work of one item. It does it only while what the request was made with is still in place.
-func (s *Server) task(sess *session, a *account, t *target, arc *archive.Archive, kind string, keepCopy bool, it jobRequestItem) jobs.Task {
+func (s *Server) task(sess *session, a *account, t *target, open openArchive, kind string, keepCopy bool, it jobRequestItem) jobs.Task {
 	ref := jobs.Ref{Acct: it.Acct, Drive: it.Drive, Path: it.Path, ID: it.ID}
-	return jobs.Task{Ref: ref, Run: func(ctx context.Context, progress jobs.Progress) (any, error) {
+	// The drive's key names one user's drive, whichever session asks: the limits are the user's.
+	arc := open.archive
+	run := func(ctx context.Context, progress jobs.Progress) (any, error) {
 		// Signing out and the like cancel what is running; this covers what was queued just then.
 		sess.mu.Lock()
 		same := sess.accts[it.Acct] == a && sess.target == t
@@ -173,30 +198,54 @@ func (s *Server) task(sess *session, a *account, t *target, arc *archive.Archive
 		}
 		ctx, cancel := context.WithDeadline(ctx, sess.created.Add(sessionTTL))
 		defer cancel()
-		report := func(stage archive.Stage, done, total int64) { progress(string(stage), done, total) }
-		switch kind {
-		case "archive":
-			rec, err := arc.Archive(ctx, it.Path, archive.ArchiveInput{Thumbnail: it.Thumbnail, Progress: report})
-			if err != nil {
-				return nil, err
+		ctx, stop := context.WithCancelCause(ctx)
+		defer stop(nil)
+		timer := time.AfterFunc(s.itemBudget(kind, "", 0), func() { stop(errTimedOut) })
+		defer timer.Stop()
+		var mu sync.Mutex
+		var current archive.Stage
+		report := func(stage archive.Stage, done, total int64) {
+			mu.Lock()
+			if stage != current { // each stage has its own time
+				current = stage
+				timer.Reset(s.itemBudget(kind, string(stage), total))
 			}
-			s.rememberTarget(ctx, sess, t, driveRef{it.Acct, it.Drive})
-			return map[string]any{"id": rec.ID}, nil
-		case "restore":
-			res, err := arc.Restore(ctx, it.ID, archive.RestoreInput{KeepCopy: keepCopy, Progress: report})
-			if err != nil {
-				return nil, err
-			}
-			return map[string]any{"path": res.Path, "copyKept": res.CopyKept}, nil
-		case "delete":
-			return nil, arc.Delete(ctx, it.ID)
+			mu.Unlock()
+			progress(string(stage), done, total)
 		}
-		res, err := arc.Rescan(ctx)
+		result, err := s.process(ctx, sess, t, arc, kind, keepCopy, it, report)
+		if err != nil && errors.Is(context.Cause(ctx), errTimedOut) {
+			return nil, fmt.Errorf("%w: %v", errTimedOut, err)
+		}
+		return result, err
+	}
+	return jobs.Task{Ref: ref, Group: open.driveKey, Bytes: int64(len(it.Thumbnail)), Run: run}
+}
+
+// process does what the job is for to one item.
+func (s *Server) process(ctx context.Context, sess *session, t *target, arc *archive.Archive, kind string, keepCopy bool, it jobRequestItem, report func(archive.Stage, int64, int64)) (any, error) {
+	switch kind {
+	case "archive":
+		rec, err := arc.Archive(ctx, it.Path, archive.ArchiveInput{Thumbnail: it.Thumbnail, Progress: report})
 		if err != nil {
 			return nil, err
 		}
-		return rescanJSON(res), nil
-	}}
+		s.rememberTarget(ctx, sess, t, driveRef{it.Acct, it.Drive})
+		return map[string]any{"id": rec.ID}, nil
+	case "restore":
+		res, err := arc.Restore(ctx, it.ID, archive.RestoreInput{KeepCopy: keepCopy, Progress: report})
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"path": res.Path, "copyKept": res.CopyKept}, nil
+	case "delete":
+		return nil, arc.Delete(ctx, it.ID)
+	}
+	res, err := arc.Rescan(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return rescanJSON(res), nil
 }
 
 func rescanJSON(res archive.RescanResult) any {
@@ -302,8 +351,8 @@ func (s *Server) handleJobCreate(w http.ResponseWriter, r *http.Request, sess *s
 		return
 	}
 	type opened struct {
-		a   *account
-		arc *archive.Archive
+		a    *account
+		open openArchive
 	}
 	drives := map[driveRef]opened{}
 	tasks := make([]jobs.Task, 0, len(q.Items))
@@ -315,13 +364,13 @@ func (s *Server) handleJobCreate(w http.ResponseWriter, r *http.Request, sess *s
 			d.a = sess.accts[it.Acct]
 			sess.mu.Unlock()
 			var err error
-			if d.arc, err = s.archiveFor(r.Context(), sess, t, ref); err != nil {
+			if d.open, err = s.archiveFor(r.Context(), sess, t, ref); err != nil {
 				writeError(w, err)
 				return
 			}
 			drives[ref] = d
 		}
-		tasks = append(tasks, s.task(sess, d.a, t, d.arc, q.Kind, q.KeepCopy, it))
+		tasks = append(tasks, s.task(sess, d.a, t, d.open, q.Kind, q.KeepCopy, it))
 	}
 	j, err := s.jobs.Submit(sess.id, q.Kind, tasks)
 	if err != nil {

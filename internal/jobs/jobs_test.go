@@ -357,7 +357,7 @@ func TestFinishedTaskIsDropped(t *testing.T) {
 	finished(t, r, "a", j.ID)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.jobs[j.ID].items[0].run != nil || len(r.owners) != 0 {
-		t.Error("the task, or the owner's slot, is still held")
+	if r.jobs[j.ID].items[0].run != nil || len(r.slots) != 0 {
+		t.Error("the task, or its slot, is still held")
 	}
 }

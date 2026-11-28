@@ -41,7 +41,8 @@ type ArchiveConfig struct {
 	// http too. Without it a target must be https and public.
 	AllowPrivate bool
 	// Workers bounds how many items are processed at once, for everyone (default 2): each can take about 250 MiB
-	// of memory. PerSession bounds it for one session (default 1).
+	// of memory. PerSession bounds it for one user, whatever the number of sessions (default 1). With one worker
+	// a user can keep the others waiting.
 	Workers, PerSession int
 }
 
@@ -60,8 +61,9 @@ type target struct {
 }
 
 type openArchive struct {
-	source  files.FS
-	archive *archive.Archive
+	source   files.FS
+	driveKey string
+	archive  *archive.Archive
 }
 
 var (

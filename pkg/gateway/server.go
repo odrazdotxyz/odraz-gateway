@@ -106,6 +106,8 @@ type Server struct {
 	// openTarget opens a user's S3 target (openS3; tests put fakes in its place).
 	openTarget func(context.Context, accounts.SecretStore, accounts.Account) (files.FS, error)
 	jobs       *jobs.Runner // archive jobs, by session id
+	// itemBudget bounds a stage of a job's item (itemBudget; tests shorten it).
+	itemBudget func(kind, stage string, size int64) time.Duration
 
 	editMu sync.Mutex
 	edits  map[string]*editSession // open documents, by their unguessable id
@@ -162,6 +164,8 @@ func New(cfg Config) *Server {
 	s := &Server{cfg: cfg, store: cfg.Store, log: cfg.Logger, limits: cfg.Limits.withDefaults(), mux: http.NewServeMux(), sessions: map[string]*session{}, edits: map[string]*editSession{}}
 	s.openTarget = s.openS3
 	s.jobs = jobs.New(cfg.Archive.Workers, cfg.Archive.PerSession, maxUnfinished, keepJobs)
+	s.jobs.MaxJobs, s.jobs.MaxBytes, s.jobs.MaxGroupBytes = maxAllJobs, maxQueuedThumbs, maxUserThumbs
+	s.itemBudget = itemBudget
 	if p, ok := cfg.Store.(interface{ Persistent() bool }); ok {
 		s.persistent = p.Persistent()
 	}

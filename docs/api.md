@@ -37,6 +37,7 @@ apart. This page is the tour.
 | `manifest` | 409 | the drive's manifest cannot be read |
 | `busy` | 429 | too many unfinished jobs |
 | `cancelled` | | a job item that was stopped |
+| `timed_out` | | a job item that took too long and was stopped |
 
 ## A tour
 
@@ -104,8 +105,10 @@ curl -b jar localhost:8080/api/v1/archive/items
   every second or so while a job is `queued` or `running`. Finished jobs are forgotten after an hour.
 * A job ends with the session, with a change or removal of the target, with the disconnection of a server it works on,
   and with a restart of the gateway. Running the same request again finishes the work.
-* **Limits:** 500 items and 16 MiB per request, 4 unfinished jobs per session (queue larger selections in the page),
-  thumbnails of at most 2 MiB (about 33% more as base64). Send a `thumbnail` for videos: the gateway decodes none.
+* **Limits:** 500 items and 16 MiB per request; 4 unfinished jobs per user, however many sessions (queue larger
+  selections in the page); thumbnails of at most 2 MiB (about 33% more as base64), 32 MiB of them waiting per user.
+  For everyone together: 100 unfinished jobs and 128 MiB of thumbnails. Beyond any of these, `busy`. A stage of an
+  item that takes longer than 10 minutes plus its size at 256 KiB/s (a rescan: 2 hours) is stopped (`timed_out`). Send a `thumbnail` for videos: the gateway decodes none.
 * `restore` never overwrites: its result gives the path used. `keepCopy` leaves the copy in the bucket.
 * `delete` is for good: every version of the object is removed. Confirm with the user first.
 * Deleted originals stay in the storage server's trash bin, so no space is freed until that is emptied.

@@ -17,7 +17,7 @@ info:
     `auth` 401, `permission` 403, `not_found` 404, `exists` 409, `not_empty` 409, `invalid_path` 400,
     `unsupported` 501, `blocked_by_proxy` 502, `too_large` 413, `rate_limited` 429, or `error`. The archive adds
     `no_target` 409, `target_blocked` 400, `target_auth` 422, `target_error` 502, `not_media` 415, `source_changed` 409, `not_verified`
-    502, `wrong_target` 409, `bad_record` 422, `manifest` 409 and `busy` 429; a job item can be `cancelled`.
+    502, `wrong_target` 409, `bad_record` 422, `manifest` 409 and `busy` 429; a job item can be `cancelled` or `timed_out`.
 
     **Versioning.** `/api/v1` changes only in compatible ways (new fields, new routes). `/auth/*` and `/editor/*`
     are not part of the versioned API: the first is browser redirects, the second is called by the editor server.
@@ -455,7 +455,9 @@ paths:
         The job goes on when the page is closed; poll it. It ends with the session, with a change of the target, and
         when a server it works on is disconnected; running the same request again finishes the work. Only personal,
         writable drives. A request with anything wrong in it is refused whole; a failure while an item is processed
-        is that item's, and the others go on. At most 16 MiB, 500 items, and 4 unfinished jobs per session.
+        is that item's, and the others go on. At most 16 MiB and 500 items. 4 unfinished jobs per user (and per
+        session), 32 MiB of waiting thumbnails per user, and bounds for everyone together: beyond them, 429 busy.
+        A stage of an item that takes longer than 10 minutes plus its size at 256 KiB/s is stopped (timed_out).
       requestBody:
         required: true
         content:

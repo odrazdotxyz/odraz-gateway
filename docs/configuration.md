@@ -86,7 +86,7 @@ See [api.md](api.md#the-archive).
 | Flag | Variable | Default | |
 |---|---|---|---|
 | `-archive-allow-private` | `ODRAZ_ARCHIVE_ALLOW_PRIVATE` | off | let **users'** S3 targets be at private addresses, over `http` too (a MinIO on your network) |
-| `-archive-workers` | `ODRAZ_ARCHIVE_WORKERS` | 2 | items archived or restored at once, for everyone. Each can take about 250 MiB of memory. One session uses one at a time |
+| `-archive-workers` | `ODRAZ_ARCHIVE_WORKERS` | 2 | items archived or restored at once, for everyone. Each can take about 250 MiB of memory. One user uses one at a time, so keep at least 2 if more than one person uses the gateway |
 
 **Run one gateway instance** if you use the archive: two must never work on the same file at once, and jobs live in
 one process.

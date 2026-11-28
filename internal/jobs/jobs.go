@@ -34,7 +34,12 @@ type Progress func(stage string, done, total int64)
 // Task is the work of one item. It must return when ctx ends.
 type Task struct {
 	Ref Ref
-	Run func(ctx context.Context, p Progress) (any, error)
+	// Group is whose share of the runner the item takes (a user who may own jobs under several names); empty
+	// means the job's owner.
+	Group string
+	// Bytes is the memory Run holds until the item is over.
+	Bytes int64
+	Run   func(ctx context.Context, p Progress) (any, error)
 }
 
 // Item is how one item stands.
@@ -56,8 +61,8 @@ type Job struct {
 }
 
 var (
-	// ErrBusy: the owner has too many unfinished jobs.
-	ErrBusy = errors.New("jobs: too many unfinished jobs")
+	// ErrBusy: there is too much unfinished work, of the owner, of a group or in all.
+	ErrBusy = errors.New("jobs: too much unfinished work")
 	// ErrClosed: the runner has been closed.
 	ErrClosed = errors.New("jobs: closed")
 )
@@ -67,6 +72,8 @@ const maxKept = 20
 
 type item struct {
 	Item
+	group  string
+	bytes  int64                                        // held until the item is over
 	run    func(context.Context, Progress) (any, error) // dropped once used: it may hold a lot
 	cancel context.CancelFunc                           // set while running
 }
@@ -81,6 +88,11 @@ type job struct {
 
 // Runner runs jobs.
 type Runner struct {
+	// MaxJobs bounds the unfinished jobs of everyone, MaxBytes and MaxGroupBytes the memory their items hold, in
+	// all and for one group. Zero means no bound. Set them before the first Submit.
+	MaxJobs                 int
+	MaxBytes, MaxGroupBytes int64
+
 	perOwner, maxUnfinished int
 	keep                    time.Duration
 	workers                 chan struct{}
@@ -93,15 +105,17 @@ type Runner struct {
 	closed bool
 	jobs   map[string]*job
 	order  []*job                   // oldest first
-	owners map[string]chan struct{} // the slots of owners with unfinished jobs
+	slots  map[string]chan struct{} // of the groups with unfinished jobs
+	held   int64                    // bytes of the items not yet over
+	heldBy map[string]int64         // the same, by group
 }
 
-// New returns a runner doing at most workers items at once, and perOwner for one owner, who may have
-// maxUnfinished jobs at a time. Finished jobs are forgotten after keep.
+// New returns a runner doing at most workers items at once, and perOwner for one group. An owner, and a group,
+// may have maxUnfinished jobs at a time. Finished jobs are forgotten after keep.
 func New(workers, perOwner, maxUnfinished int, keep time.Duration) *Runner {
 	ctx, stop := context.WithCancel(context.Background())
 	return &Runner{perOwner: perOwner, maxUnfinished: maxUnfinished, keep: keep, workers: make(chan struct{}, workers),
-		ctx: ctx, stop: stop, now: time.Now, jobs: map[string]*job{}, owners: map[string]chan struct{}{}}
+		ctx: ctx, stop: stop, now: time.Now, jobs: map[string]*job{}, slots: map[string]chan struct{}{}, heldBy: map[string]int64{}}
 }
 
 // Submit queues a job of owner.
@@ -116,30 +130,96 @@ func (r *Runner) Submit(owner, kind string, tasks []Task) (Job, error) {
 		return Job{}, ErrClosed
 	}
 	r.prune()
-	if r.unfinished(owner) >= r.maxUnfinished {
-		return Job{}, ErrBusy
-	}
 	j := &job{id: base64.RawURLEncoding.EncodeToString(id), kind: kind, owner: owner, created: r.now()}
-	j.ctx, j.stop = context.WithCancel(r.ctx)
 	for _, t := range tasks {
-		j.items = append(j.items, &item{Item: Item{Ref: t.Ref, State: Queued}, run: t.Run})
+		group := t.Group
+		if group == "" {
+			group = owner
+		}
+		j.items = append(j.items, &item{Item: Item{Ref: t.Ref, State: Queued}, group: group, bytes: t.Bytes, run: t.Run})
 	}
+	if err := r.room(j); err != nil {
+		return Job{}, err
+	}
+	j.ctx, j.stop = context.WithCancel(r.ctx)
 	r.jobs[j.id] = j
 	r.order = append(r.order, j)
-	if r.owners[owner] == nil {
-		r.owners[owner] = make(chan struct{}, r.perOwner)
+	for _, it := range j.items {
+		if r.slots[it.group] == nil {
+			r.slots[it.group] = make(chan struct{}, r.perOwner)
+		}
+		r.held += it.bytes
+		if it.bytes > 0 {
+			r.heldBy[it.group] += it.bytes
+		}
 	}
 	r.wg.Add(1)
-	go r.dispatch(j, r.owners[owner])
+	go r.dispatch(j)
 	r.settle(j) // a job without items is over at once
 	return j.snapshot(), nil
 }
 
-// dispatch starts the items of j in order, each when the owner and a worker are free.
-func (r *Runner) dispatch(j *job, owner chan struct{}) {
+// room reports ErrBusy if j is more than may be unfinished. Called with mu held.
+func (r *Runner) room(j *job) error {
+	all, owned, ofGroup := 0, 0, map[string]int{}
+	for _, o := range r.order {
+		if !o.finished.IsZero() {
+			continue
+		}
+		all++
+		if o.owner == j.owner {
+			owned++
+		}
+		for g := range o.groups() {
+			ofGroup[g]++
+		}
+	}
+	if owned >= r.maxUnfinished || (r.MaxJobs > 0 && all >= r.MaxJobs) {
+		return ErrBusy
+	}
+	var total int64
+	bytes := map[string]int64{}
+	for _, it := range j.items {
+		total += it.bytes
+		bytes[it.group] += it.bytes
+	}
+	if r.MaxBytes > 0 && total > 0 && r.held+total > r.MaxBytes {
+		return ErrBusy
+	}
+	for g, n := range bytes {
+		if ofGroup[g] >= r.maxUnfinished || (r.MaxGroupBytes > 0 && n > 0 && r.heldBy[g]+n > r.MaxGroupBytes) {
+			return ErrBusy
+		}
+	}
+	return nil
+}
+
+func (j *job) groups() map[string]bool {
+	out := map[string]bool{}
+	for _, it := range j.items {
+		out[it.group] = true
+	}
+	return out
+}
+
+// release lets go of what an item holds, once it is over. Called with mu held.
+func (r *Runner) release(it *item) {
+	it.run = nil
+	if it.bytes == 0 {
+		return
+	}
+	r.held -= it.bytes
+	if r.heldBy[it.group] -= it.bytes; r.heldBy[it.group] == 0 {
+		delete(r.heldBy, it.group)
+	}
+	it.bytes = 0
+}
+
+// dispatch starts the items of j in order, each when its group and a worker are free.
+func (r *Runner) dispatch(j *job) {
 	defer r.wg.Done()
 	for _, it := range j.items {
-		if !r.start(j, it, owner) {
+		if !r.start(j, it) {
 			break
 		}
 	}
@@ -149,7 +229,8 @@ func (r *Runner) dispatch(j *job, owner chan struct{}) {
 	if j.ctx.Err() != nil {
 		for _, it := range j.items {
 			if it.State == Queued {
-				it.State, it.run = Cancelled, nil
+				it.State = Cancelled
+				r.release(it)
 			}
 		}
 		r.settle(j)
@@ -157,29 +238,29 @@ func (r *Runner) dispatch(j *job, owner chan struct{}) {
 }
 
 // start waits for room and starts it. It reports false when the job was stopped.
-func (r *Runner) start(j *job, it *item, owner chan struct{}) bool {
+func (r *Runner) start(j *job, it *item) bool {
 	r.mu.Lock()
-	queued := it.State == Queued
+	queued, group := it.State == Queued, r.slots[it.group]
 	r.mu.Unlock()
 	if !queued {
 		return true
 	}
 	select {
-	case owner <- struct{}{}:
+	case group <- struct{}{}:
 	case <-j.ctx.Done():
 		return false
 	}
 	select {
 	case r.workers <- struct{}{}:
 	case <-j.ctx.Done():
-		<-owner
+		<-group
 		return false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if j.ctx.Err() != nil || it.State != Queued {
 		<-r.workers
-		<-owner
+		<-group
 		return j.ctx.Err() == nil
 	}
 	ctx, cancel := context.WithCancel(r.ctx)
@@ -200,9 +281,10 @@ func (r *Runner) start(j *job, it *item, owner chan struct{}) bool {
 		}
 		it.cancel = nil
 		cancel()
-		// The worker first: another owner who waits for one gets it before this owner asks again.
+		r.release(it)
+		// The worker first: another group that waits for one gets it before this one asks again.
 		<-r.workers
-		<-owner
+		<-group
 		r.settle(j)
 		r.mu.Unlock()
 	}()
@@ -235,18 +317,18 @@ func (r *Runner) settle(j *job) {
 	}
 	j.finished = r.now()
 	j.stop()
-	if r.unfinished(j.owner) == 0 {
-		delete(r.owners, j.owner)
-	}
-}
-
-func (r *Runner) unfinished(owner string) (n int) {
-	for _, j := range r.order {
-		if j.owner == owner && j.finished.IsZero() {
-			n++
+	// Forget the slots of groups with nothing left.
+	left := j.groups()
+	for _, o := range r.order {
+		if o.finished.IsZero() {
+			for g := range o.groups() {
+				delete(left, g)
+			}
 		}
 	}
-	return n
+	for g := range left {
+		delete(r.slots, g)
+	}
 }
 
 // prune forgets finished jobs that are old, and all but the newest of each owner. Called with mu held.
@@ -319,7 +401,8 @@ func (r *Runner) cancelItems(j *job, match func(Ref) bool) {
 		switch {
 		case !match(it.Ref):
 		case it.State == Queued:
-			it.State, it.run = Cancelled, nil
+			it.State = Cancelled
+			r.release(it)
 		case it.State == Running:
 			it.cancel()
 		}
