@@ -74,24 +74,31 @@ func (sess *session) connected(acct string) (*account, error) {
 
 // archiveSource is a drive that can be archived from: one of the user's own, writable.
 func (s *Server) archiveSource(ctx context.Context, sess *session, acct, drive string) (archive.Source, error) {
+	src, _, err := s.ownedSource(ctx, sess, acct, drive)
+	return src, err
+}
+
+// ownedSource is archiveSource with the drive's owner.
+func (s *Server) ownedSource(ctx context.Context, sess *session, acct, drive string) (archive.Source, string, error) {
 	a, err := sess.connected(acct)
 	if err != nil {
-		return archive.Source{}, err
+		return archive.Source{}, "", err
 	}
 	drives, err := a.client.Drives(ctx)
 	if err != nil {
-		return archive.Source{}, err
+		return archive.Source{}, "", err
 	}
 	for _, d := range drives {
 		if d.ID != drive {
 			continue
 		}
 		if d.Kind != files.DrivePersonal || d.ReadOnly {
-			return archive.Source{}, fmt.Errorf("only your own drive can be archived from: %w", odraz.ErrPermission)
+			return archive.Source{}, "", fmt.Errorf("only your own drive can be archived from: %w", odraz.ErrPermission)
 		}
-		return s.sourceOf(ctx, sess, a, d)
+		src, err := s.sourceOf(ctx, sess, a, d)
+		return src, d.OwnerID, err
 	}
-	return archive.Source{}, fmt.Errorf("no drive %q: %w", drive, odraz.ErrNotFound)
+	return archive.Source{}, "", fmt.Errorf("no drive %q: %w", drive, odraz.ErrNotFound)
 }
 
 // sourceOf names a personal drive for the archive.
@@ -114,7 +121,7 @@ type driveRef struct{ acct, drive string }
 // records it has read; a reconnected server gets a new one.
 func (s *Server) archiveFor(ctx context.Context, sess *session, t *target, ref driveRef) (openArchive, error) {
 	none := openArchive{}
-	src, err := s.archiveSource(ctx, sess, ref.acct, ref.drive)
+	src, owner, err := s.ownedSource(ctx, sess, ref.acct, ref.drive)
 	if err != nil {
 		return none, err
 	}
@@ -132,7 +139,7 @@ func (s *Server) archiveFor(ctx context.Context, sess *session, t *target, ref d
 	if t.archives == nil {
 		t.archives = map[driveRef]openArchive{}
 	}
-	t.archives[ref] = openArchive{src.FS, src.DriveKey, a}
+	t.archives[ref] = openArchive{src.FS, src.DriveKey, owner, a}
 	return t.archives[ref], nil
 }
 
@@ -168,7 +175,9 @@ func (q jobRequest) check() error {
 	if len(q.Items) == 0 || len(q.Items) > maxJobItems {
 		return bad("a job has 1 to %d items", maxJobItems)
 	}
+	rescanned := map[driveRef]bool{}
 	for i, it := range q.Items {
+		ref := driveRef{it.Acct, it.Drive}
 		switch {
 		case it.Acct == "" || it.Drive == "":
 			return bad("item %d: acct and drive are expected", i)
@@ -178,7 +187,12 @@ func (q jobRequest) check() error {
 			return bad("item %d: only archive takes a thumbnail", i)
 		case len(it.Thumbnail) > maxThumbnail:
 			return fmt.Errorf("item %d: the thumbnail is over 2 MiB: %w", i, errTooLarge)
+		case wantID && !archive.ValidID(it.ID):
+			return fmt.Errorf("item %d: not the id of an archived item: %w", i, archive.ErrBadRecord)
+		case q.Kind == "rescan" && rescanned[ref]:
+			return bad("item %d: a drive is rescanned once", i)
 		}
+		rescanned[ref] = true
 	}
 	return nil
 }
@@ -187,7 +201,6 @@ func (q jobRequest) check() error {
 func (s *Server) task(sess *session, a *account, t *target, open openArchive, kind string, keepCopy bool, it jobRequestItem) jobs.Task {
 	ref := jobs.Ref{Acct: it.Acct, Drive: it.Drive, Path: it.Path, ID: it.ID}
 	// The drive's key names one user's drive, whichever session asks: the limits are the user's.
-	arc := open.archive
 	run := func(ctx context.Context, progress jobs.Progress) (any, error) {
 		// Signing out and the like cancel what is running; this covers what was queued just then.
 		sess.mu.Lock()
@@ -213,7 +226,7 @@ func (s *Server) task(sess *session, a *account, t *target, open openArchive, ki
 			mu.Unlock()
 			progress(string(stage), done, total)
 		}
-		result, err := s.process(ctx, sess, t, arc, kind, keepCopy, it, report)
+		result, err := s.process(ctx, sess, t, open, kind, keepCopy, it, report)
 		if err != nil && errors.Is(context.Cause(ctx), errTimedOut) {
 			return nil, fmt.Errorf("%w: %v", errTimedOut, err)
 		}
@@ -223,14 +236,15 @@ func (s *Server) task(sess *session, a *account, t *target, open openArchive, ki
 }
 
 // process does what the job is for to one item.
-func (s *Server) process(ctx context.Context, sess *session, t *target, arc *archive.Archive, kind string, keepCopy bool, it jobRequestItem, report func(archive.Stage, int64, int64)) (any, error) {
+func (s *Server) process(ctx context.Context, sess *session, t *target, open openArchive, kind string, keepCopy bool, it jobRequestItem, report func(archive.Stage, int64, int64)) (any, error) {
+	arc, owner := open.archive, open.owner
 	switch kind {
 	case "archive":
 		rec, err := arc.Archive(ctx, it.Path, archive.ArchiveInput{Thumbnail: it.Thumbnail, Progress: report})
 		if err != nil {
 			return nil, err
 		}
-		s.rememberTarget(ctx, sess, t, driveRef{it.Acct, it.Drive})
+		s.rememberTarget(ctx, sess, t, driveRef{it.Acct, it.Drive}, owner)
 		return map[string]any{"id": rec.ID}, nil
 	case "restore":
 		res, err := arc.Restore(ctx, it.ID, archive.RestoreInput{KeepCopy: keepCopy, Progress: report})
@@ -269,12 +283,12 @@ func rescanJSON(res archive.RescanResult) any {
 
 // rememberTarget notes in the drive's manifest which target its archive is in. The item is archived whether
 // this works or not.
-func (s *Server) rememberTarget(ctx context.Context, sess *session, t *target, ref driveRef) {
+func (s *Server) rememberTarget(ctx context.Context, sess *session, t *target, ref driveRef, owner string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	fs, err := s.openFS(ctx, sess, ref.acct, ref.drive)
 	if err == nil {
-		unlock := s.lockManifest(ref.acct, ref.drive)
+		unlock := s.lockManifest(ref.acct, owner, ref.drive)
 		defer unlock()
 		d, ok, rerr := archive.ReadTarget(ctx, fs)
 		if rerr == nil && ok && d == t.desc {

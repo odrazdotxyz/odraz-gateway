@@ -7,11 +7,11 @@ import (
 
 func TestManifestLockTakesTurnsPerDrive(t *testing.T) {
 	s := New(Config{})
-	unlock := s.lockManifest("nc", "personal")
-	s.lockManifest("nc", "other")() // another drive does not wait
+	unlock := s.lockManifest("nc", "alice", "personal")
+	s.lockManifest("nc", "alice", "other")() // another drive does not wait
 	got := make(chan struct{})
 	go func() {
-		s.lockManifest("nc", "personal")()
+		s.lockManifest("nc", "alice", "personal")()
 		close(got)
 	}()
 	select {

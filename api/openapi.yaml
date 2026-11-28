@@ -415,7 +415,7 @@ paths:
                   problems:
                     type: array
                     items: {type: object, required: [acct, drive, path, error], properties: {acct: {type: string}, drive: {type: string}, path: {type: string}, error: {type: string}}}
-                  errors: {type: object, additionalProperties: {type: string}}
+                  errors: {type: object, description: "Per account, naming each drive that could not be read", additionalProperties: {type: string}}
                   targets:
                     type: array
                     description: The target each drive's manifest names, to offer connecting it

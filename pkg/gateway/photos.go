@@ -129,7 +129,11 @@ func (s *Server) handlePhotosSet(w http.ResponseWriter, r *http.Request, sess *s
 		writeError(w, fmt.Errorf("%s is a file, not a folder: %w", folder, odraz.ErrInvalidPath))
 		return
 	}
-	unlock := s.lockManifest(q.Get("acct"), q.Get("drive"))
+	unlock, err := s.lockDriveManifest(r.Context(), sess, q.Get("acct"), q.Get("drive"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
 	defer unlock()
 	// Only the two choices change: what another client added to the section stays.
 	err = manifest.Update(r.Context(), fs, func(m *manifest.Manifest) error {
@@ -145,21 +149,63 @@ func (s *Server) handlePhotosSet(w http.ResponseWriter, r *http.Request, sess *s
 func (s *Server) handlePhotosUnset(w http.ResponseWriter, r *http.Request, sess *session) {
 	fs, err := s.fsFor(r, sess)
 	if err == nil {
-		unlock := s.lockManifest(r.URL.Query().Get("acct"), r.URL.Query().Get("drive"))
-		defer unlock()
-		err = manifestErr(manifest.RemoveSection(r.Context(), fs, manifest.Photos))
+		var unlock func()
+		if unlock, err = s.lockDriveManifest(r.Context(), sess, r.URL.Query().Get("acct"), r.URL.Query().Get("drive")); err == nil {
+			defer unlock()
+			err = manifestErr(manifest.RemoveSection(r.Context(), fs, manifest.Photos))
+		}
 	}
 	reply(w, err)
 }
 
+// manifestKey names one user's drive on a backend: Nextcloud calls every user's drive "personal".
+type manifestKey struct{ acct, owner, drive string }
+
+type manifestLock struct {
+	mu    sync.Mutex
+	users int // holding or waiting (guarded by Server.manifestMu)
+}
+
 // lockManifest waits for the drive's manifest and returns how to release it. A manifest is read, changed and
-// written back, so two writers at once would lose one change. The lock is per backend and drive id: users whose
-// drives share an id merely take turns too.
-func (s *Server) lockManifest(acct, drive string) (unlock func()) {
-	v, _ := s.manifests.LoadOrStore(acct+"\x00"+drive, &sync.Mutex{})
-	mu := v.(*sync.Mutex)
-	mu.Lock()
-	return mu.Unlock
+// written back, so two writers at once would lose one change.
+func (s *Server) lockManifest(acct, owner, drive string) (unlock func()) {
+	key := manifestKey{acct, owner, drive}
+	s.manifestMu.Lock()
+	l := s.manifests[key]
+	if l == nil {
+		l = &manifestLock{}
+		s.manifests[key] = l
+	}
+	l.users++
+	s.manifestMu.Unlock()
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		s.manifestMu.Lock()
+		defer s.manifestMu.Unlock()
+		if l.users--; l.users == 0 {
+			delete(s.manifests, key)
+		}
+	}
+}
+
+// lockDriveManifest is lockManifest for the drive a request names, whose owner the server is asked for.
+func (s *Server) lockDriveManifest(ctx context.Context, sess *session, acct, drive string) (unlock func(), err error) {
+	a, err := sess.connected(acct)
+	if err != nil {
+		return nil, err
+	}
+	drives, err := a.client.Drives(ctx)
+	if err != nil {
+		return nil, err
+	}
+	owner := ""
+	for _, d := range drives {
+		if d.ID == drive {
+			owner = d.OwnerID
+		}
+	}
+	return s.lockManifest(acct, owner, drive), nil
 }
 
 // manifestErr turns "the manifest is from a newer client / broken" into a clear conflict, not a 500.

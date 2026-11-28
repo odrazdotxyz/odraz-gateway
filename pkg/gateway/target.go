@@ -63,6 +63,7 @@ type target struct {
 type openArchive struct {
 	source   files.FS
 	driveKey string
+	owner    string // of the drive
 	archive  *archive.Archive
 }
 
@@ -127,8 +128,10 @@ func (s *Server) allowedTarget(ctx context.Context, d archive.TargetDescriptor) 
 // targetFailure names what a target answered. Refused keys must not read as "sign in again".
 func targetFailure(err error) error {
 	switch {
-	case err == nil, errors.Is(err, errTargetBlocked):
-		return err
+	case err == nil:
+		return nil
+	case errors.Is(err, errTargetBlocked):
+		return errTargetBlocked // without the address: it would tell what an internal name resolves to
 	case errors.Is(err, odraz.ErrAuth):
 		return fmt.Errorf("%w: %v", errTargetAuth, err) // %v: ErrAuth means the user's own sign-in
 	case statusFor(err) != http.StatusInternalServerError:
@@ -189,6 +192,9 @@ func (s *Server) handleTargetPut(w http.ResponseWriter, r *http.Request, sess *s
 		fail(err)
 		return
 	}
+	// One change of the target at a time: two tabs must not mix one target's settings with the other's keys.
+	sess.targetMu.Lock()
+	defer sess.targetMu.Unlock()
 	ctx, cancel := context.WithTimeout(r.Context(), targetTimeout)
 	defer cancel()
 	if err := s.allowedTarget(ctx, desc); err != nil {
@@ -232,6 +238,8 @@ func (s *Server) handleTargetPut(w http.ResponseWriter, r *http.Request, sess *s
 
 // DELETE /api/v1/archive/target: forget the target and its keys. Nothing in the bucket is touched.
 func (s *Server) handleTargetDelete(w http.ResponseWriter, r *http.Request, sess *session) {
+	sess.targetMu.Lock()
+	defer sess.targetMu.Unlock()
 	sess.mu.Lock()
 	sess.target = nil
 	sess.mu.Unlock()
@@ -262,10 +270,14 @@ func (s *Server) handleTargetCheck(w http.ResponseWriter, r *http.Request, sess 
 	s.writeTarget(w, sess)
 }
 
-// restoreTarget opens the target of a restored session again.
+// restoreTarget opens the target of a restored session again, if the gateway's rules still allow it. The keys
+// of one that is not opened are of no further use and are forgotten.
 func (s *Server) restoreTarget(ctx context.Context, sess *session, rec TargetRecord) {
 	c := rec.Account.Config
 	desc, err := archive.NewTargetDescriptor(c["endpoint"], c["bucket"], c["prefix"])
+	if err == nil {
+		err = s.allowedTarget(ctx, desc)
+	}
 	if err == nil {
 		var fs files.FS
 		if fs, err = s.openTarget(ctx, sess.store, rec.Account); err == nil {
@@ -274,4 +286,7 @@ func (s *Server) restoreTarget(ctx context.Context, sess *session, rec TargetRec
 		}
 	}
 	s.log.Warn("session restore: storage target not available", "error", err.Error())
+	if err := sess.store.Delete(ctx, targetID); err != nil {
+		s.log.Error("session store: delete", "error", err.Error())
+	}
 }

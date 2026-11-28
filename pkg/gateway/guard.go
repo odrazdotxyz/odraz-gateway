@@ -38,6 +38,9 @@ func (g *guardedTarget) fail(err error) error {
 	if err == nil || err == io.EOF {
 		return err
 	}
+	if errors.Is(err, errTargetBlocked) {
+		return errTargetBlocked
+	}
 	msg := err.Error()
 	for _, k := range g.keys {
 		if k != "" {

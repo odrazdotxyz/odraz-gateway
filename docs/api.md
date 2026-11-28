@@ -109,6 +109,7 @@ curl -b jar localhost:8080/api/v1/archive/items
   selections in the page); thumbnails of at most 2 MiB (about 33% more as base64), 32 MiB of them waiting per user.
   For everyone together: 100 unfinished jobs and 128 MiB of thumbnails. Beyond any of these, `busy`. A stage of an
   item that takes longer than 10 minutes plus its size at 256 KiB/s (a rescan: 2 hours) is stopped (`timed_out`). Send a `thumbnail` for videos: the gateway decodes none.
+* In the item list, `errors` has one message per server, naming each drive that could not be read.
 * `restore` never overwrites: its result gives the path used. `keepCopy` leaves the copy in the bucket.
 * `delete` is for good: every version of the object is removed. Confirm with the user first.
 * Deleted originals stay in the storage server's trash bin, so no space is freed until that is emptied.

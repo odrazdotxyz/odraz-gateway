@@ -101,7 +101,8 @@ type Server struct {
 
 	routes []string // every API route pattern ("GET /api/v1/me"), for the test that keeps api/openapi.yaml in step
 
-	manifests sync.Map // the *sync.Mutex of each drive's manifest (lockManifest)
+	manifestMu sync.Mutex
+	manifests  map[manifestKey]*manifestLock // only those held or waited for (lockManifest)
 
 	// openTarget opens a user's S3 target (openS3; tests put fakes in its place).
 	openTarget func(context.Context, accounts.SecretStore, accounts.Account) (files.FS, error)
@@ -141,7 +142,9 @@ type session struct {
 	pendBE  Backend
 	office  officeSettings // the user's own editor server (memory only, like the session)
 	target  *target        // the S3 bucket to archive to, if one is connected
-	created time.Time
+	// targetMu is held while the target is changed.
+	targetMu sync.Mutex
+	created  time.Time
 }
 
 // New builds the gateway.
@@ -161,7 +164,7 @@ func New(cfg Config) *Server {
 	if cfg.Archive.PerSession <= 0 {
 		cfg.Archive.PerSession = 1
 	}
-	s := &Server{cfg: cfg, store: cfg.Store, log: cfg.Logger, limits: cfg.Limits.withDefaults(), mux: http.NewServeMux(), sessions: map[string]*session{}, edits: map[string]*editSession{}}
+	s := &Server{cfg: cfg, store: cfg.Store, log: cfg.Logger, limits: cfg.Limits.withDefaults(), mux: http.NewServeMux(), sessions: map[string]*session{}, manifests: map[manifestKey]*manifestLock{}, edits: map[string]*editSession{}}
 	s.openTarget = s.openS3
 	s.jobs = jobs.New(cfg.Archive.Workers, cfg.Archive.PerSession, maxUnfinished, keepJobs)
 	s.jobs.MaxJobs, s.jobs.MaxBytes, s.jobs.MaxGroupBytes = maxAllJobs, maxQueuedThumbs, maxUserThumbs

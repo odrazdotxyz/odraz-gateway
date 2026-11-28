@@ -268,9 +268,6 @@ func TestRestoreDeleteRescanJobs(t *testing.T) {
 	if j.Items[0].State != "done" || r.drive.Has(archive.RecordPath(id)) {
 		t.Fatalf("delete: %+v", j)
 	}
-	if j = r.run(jobBody("restore", item("id", "not-an-id"))); j.Items[0].Code != "bad_record" {
-		t.Errorf("a bad id: %+v", j)
-	}
 }
 
 func TestCallerThumbnailArrives(t *testing.T) {

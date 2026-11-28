@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"path"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -134,6 +135,7 @@ func (s *Server) handleArchiveItems(w http.ResponseWriter, r *http.Request, sess
 	items, problems, targets := []archivedJSON{}, []driveProblemJSON{}, []driveTargetJSON{}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
+	failed := map[string][]string{} // account -> what its drives that cannot be read said
 	for _, pd := range drives {
 		wg.Add(1)
 		go func() {
@@ -155,7 +157,7 @@ func (s *Server) handleArchiveItems(w http.ResponseWriter, r *http.Request, sess
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
-				errs[acct] = err.Error()
+				failed[acct] = append(failed[acct], drive+": "+err.Error())
 				return
 			}
 			for _, rec := range records {
@@ -173,6 +175,10 @@ func (s *Server) handleArchiveItems(w http.ResponseWriter, r *http.Request, sess
 		}()
 	}
 	wg.Wait()
+	for acct, list := range failed {
+		slices.Sort(list)
+		errs[acct] = strings.Join(list, "; ")
+	}
 	slices.SortFunc(items, func(x, y archivedJSON) int {
 		return cmp.Or(y.when.Compare(x.when), cmp.Compare(y.ID, x.ID))
 	})
