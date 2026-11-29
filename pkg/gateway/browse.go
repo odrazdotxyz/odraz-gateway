@@ -19,7 +19,8 @@ import (
 	"github.com/odrazdotxyz/archive-companion/media"
 )
 
-// Browsing the archive reads only the drives: the records and thumbnails are there, so no target is needed.
+// Browsing the archive reads only the drives: the records, the thumbnails and the restored files are there, so no
+// target is needed.
 
 const (
 	maxArchived   = 5000
@@ -92,6 +93,8 @@ type archivedJSON struct {
 	Rebuilt      bool           `json:"rebuilt"`
 	Target       targetPartJSON `json:"target"`
 	Connected    bool           `json:"connected"`
+	OnServer     bool           `json:"onServer"`             // its restored file is on the drive
+	ServerPath   string         `json:"serverPath,omitempty"` // where, if it is
 
 	when time.Time // taken, else changed: the order of the list
 }
@@ -142,13 +145,15 @@ func (s *Server) handleArchiveItems(w http.ResponseWriter, r *http.Request, sess
 			defer wg.Done()
 			acct, drive := pd.a.backend.ID, pd.d.ID
 			var records []archive.Record
-			var bad []archive.Problem
+			var bad, unlisted []archive.Problem
+			var onDrive map[string]string
 			var named archive.TargetDescriptor
 			var isNamed bool
 			var manifestErr error
 			b, err := s.browser(r.Context(), sess, pd.a, drive, &pd.d)
 			if err == nil {
 				records, bad, err = b.List(r.Context())
+				onDrive, unlisted = b.OnDrive(r.Context(), records)
 				var fs files.FS
 				if fs, manifestErr = s.openFS(r.Context(), sess, acct, drive); manifestErr == nil {
 					named, isNamed, manifestErr = archive.ReadTarget(r.Context(), fs)
@@ -161,9 +166,11 @@ func (s *Server) handleArchiveItems(w http.ResponseWriter, r *http.Request, sess
 				return
 			}
 			for _, rec := range records {
-				items = append(items, archivedItem(acct, drive, rec, t))
+				item := archivedItem(acct, drive, rec, t)
+				item.ServerPath, item.OnServer = onDrive[rec.ID]
+				items = append(items, item)
 			}
-			for _, p := range bad {
+			for _, p := range append(bad, unlisted...) {
 				problems = append(problems, driveProblemJSON{acct, drive, p.Path, p.Err.Error()})
 			}
 			switch {

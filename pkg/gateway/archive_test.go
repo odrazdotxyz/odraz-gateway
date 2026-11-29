@@ -257,13 +257,13 @@ func TestRestoreDeleteRescanJobs(t *testing.T) {
 	if j.Items[0].State != "done" || j.Items[0].Result["rebuilt"] != float64(1) || j.Items[0].Result["orphans"] == nil || j.Items[0].Result["problems"] == nil || !r.drive.Has(archive.RecordPath(id)) {
 		t.Fatalf("rescan: %+v", j)
 	}
-	body := jobBody("restore", item("id", id))
-	body["keepCopy"] = true
-	j = r.run(body)
-	if j.Items[0].State != "done" || j.Items[0].Result["path"] != photo || j.Items[0].Result["copyKept"] != true || !bytes.Equal(r.drive.Data(photo), r.photo) {
+	j = r.run(jobBody("restore", item("id", id)))
+	if j.Items[0].State != "done" || j.Items[0].Result["path"] != photo || len(j.Items[0].Result) != 1 || !bytes.Equal(r.drive.Data(photo), r.photo) || !r.drive.Has(archive.RecordPath(id)) {
 		t.Fatalf("restore: %+v", j)
 	}
-	id = r.archived()
+	if again := r.archived(); again != id {
+		t.Fatalf("archived again as %s, was %s", again, id)
+	}
 	j = r.run(jobBody("delete", item("id", id)))
 	if j.Items[0].State != "done" || r.drive.Has(archive.RecordPath(id)) {
 		t.Fatalf("delete: %+v", j)
@@ -576,5 +576,32 @@ func TestManifestWritesDoNotRace(t *testing.T) {
 	text := strings.Join(strings.Fields(string(r.drive.Data("/.odraz/manifest.json"))), "")
 	if !strings.Contains(text, `"photos"`) || !strings.Contains(text, `"bucket":"mine"`) {
 		t.Errorf("one change was lost: %s", text)
+	}
+}
+
+func TestDeleteToldTheFileStays(t *testing.T) {
+	r := newArchiveRig(t)
+	id := r.archived()
+	del := func() map[string]any {
+		m := item("id", id)
+		return map[string]any{"acct": m["acct"], "drive": m["drive"], "id": id, "keepsFile": true}
+	}
+	j := r.run(jobBody("delete", del()))
+	if j.Items[0].State != "failed" || j.Items[0].Code != "file_gone" || !r.drive.Has(archive.RecordPath(id)) || len(r.target.Files()) == 0 {
+		t.Fatalf("%+v %v", j, r.target.Files())
+	}
+	r.run(jobBody("restore", item("id", id)))
+	j = r.run(jobBody("delete", del()))
+	if j.Items[0].State != "done" || r.drive.Has(archive.RecordPath(id)) || len(r.target.Files()) != 0 || !bytes.Equal(r.drive.Data(photo), r.photo) {
+		t.Fatalf("%+v %v", j, r.target.Files())
+	}
+	for kind, it := range map[string]map[string]any{
+		"archive": {"acct": "mem", "drive": "personal", "path": photo, "keepsFile": true},
+		"restore": del(),
+		"rescan":  {"acct": "mem", "drive": "personal", "keepsFile": true},
+	} {
+		if code, body := r.call("POST", jobsPath, jobBody(kind, it)); code != 400 || !strings.Contains(body, `"invalid_path"`) {
+			t.Errorf("%s: %d %s", kind, code, body)
+		}
 	}
 }

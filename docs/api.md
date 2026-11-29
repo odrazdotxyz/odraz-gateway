@@ -33,6 +33,7 @@ apart. This page is the tour.
 | `source_changed` | 409 | the file changed while it was archived; it was kept |
 | `not_verified` | 502 | a copy could not be verified; what it was made from was kept |
 | `wrong_target` | 409 | the item is in another target than the connected one |
+| `file_gone` | 409 | a delete with `keepsFile` found no such file: nothing was deleted |
 | `bad_record` | 422 | a record, id or thumbnail that cannot be used |
 | `manifest` | 409 | the drive's manifest cannot be read |
 | `busy` | 429 | too many unfinished jobs |
@@ -110,8 +111,12 @@ curl -b jar localhost:8080/api/v1/archive/items
   For everyone together: 100 unfinished jobs and 128 MiB of thumbnails. Beyond any of these, `busy`. A stage of an
   item that takes longer than 10 minutes plus its size at 256 KiB/s (a rescan: 2 hours) is stopped (`timed_out`). Send a `thumbnail` for videos: the gateway decodes none.
 * In the item list, `errors` has one message per server, naming each drive that could not be read.
-* `restore` never overwrites: its result gives the path used. `keepCopy` leaves the copy in the bucket.
-* `delete` is for good: every version of the object is removed. Confirm with the user first.
+* `restore` never overwrites: its result gives the path used. The copy in the bucket **stays**, as a backup, and the
+  item stays listed with `onServer` true and `serverPath` while that file is unchanged. Archiving it again then
+  uploads nothing.
+* `delete` is for good: every version of the object is removed. It never touches a file on the server. Confirm with the
+  user first: with `onServer` false the copy is the only one. If you told the user that the file stays, send
+  `"keepsFile": true`; should the file be gone by then, the item fails with `file_gone` and nothing is deleted.
 * Deleted originals stay in the storage server's trash bin, so no space is freed until that is emptied.
 
 ## Vendor differences you will meet

@@ -144,9 +144,8 @@ func (s *Server) archiveFor(ctx context.Context, sess *session, t *target, ref d
 }
 
 type jobRequest struct {
-	Kind     string           `json:"kind"`
-	KeepCopy bool             `json:"keepCopy"`
-	Items    []jobRequestItem `json:"items"`
+	Kind  string           `json:"kind"`
+	Items []jobRequestItem `json:"items"`
 }
 
 type jobRequestItem struct {
@@ -155,6 +154,7 @@ type jobRequestItem struct {
 	Path      string `json:"path"`
 	ID        string `json:"id"`
 	Thumbnail []byte `json:"thumbnail"` // base64 in JSON
+	KeepsFile bool   `json:"keepsFile"` // delete: the user was told that the file on the server stays
 }
 
 // check refuses a request that does not have the shape of its kind.
@@ -185,6 +185,8 @@ func (q jobRequest) check() error {
 			return bad("item %d: archive takes a path, restore and delete an id, rescan neither", i)
 		case it.Thumbnail != nil && q.Kind != "archive":
 			return bad("item %d: only archive takes a thumbnail", i)
+		case it.KeepsFile && q.Kind != "delete":
+			return bad("item %d: only delete takes keepsFile", i)
 		case len(it.Thumbnail) > maxThumbnail:
 			return fmt.Errorf("item %d: the thumbnail is over 2 MiB: %w", i, errTooLarge)
 		case wantID && !archive.ValidID(it.ID):
@@ -198,7 +200,7 @@ func (q jobRequest) check() error {
 }
 
 // task is the work of one item. It does it only while what the request was made with is still in place.
-func (s *Server) task(sess *session, a *account, t *target, open openArchive, kind string, keepCopy bool, it jobRequestItem) jobs.Task {
+func (s *Server) task(sess *session, a *account, t *target, open openArchive, kind string, it jobRequestItem) jobs.Task {
 	ref := jobs.Ref{Acct: it.Acct, Drive: it.Drive, Path: it.Path, ID: it.ID}
 	// The drive's key names one user's drive, whichever session asks: the limits are the user's.
 	run := func(ctx context.Context, progress jobs.Progress) (any, error) {
@@ -226,7 +228,7 @@ func (s *Server) task(sess *session, a *account, t *target, open openArchive, ki
 			mu.Unlock()
 			progress(string(stage), done, total)
 		}
-		result, err := s.process(ctx, sess, t, open, kind, keepCopy, it, report)
+		result, err := s.process(ctx, sess, t, open, kind, it, report)
 		if err != nil && errors.Is(context.Cause(ctx), errTimedOut) {
 			return nil, fmt.Errorf("%w: %v", errTimedOut, err)
 		}
@@ -236,7 +238,7 @@ func (s *Server) task(sess *session, a *account, t *target, open openArchive, ki
 }
 
 // process does what the job is for to one item.
-func (s *Server) process(ctx context.Context, sess *session, t *target, open openArchive, kind string, keepCopy bool, it jobRequestItem, report func(archive.Stage, int64, int64)) (any, error) {
+func (s *Server) process(ctx context.Context, sess *session, t *target, open openArchive, kind string, it jobRequestItem, report func(archive.Stage, int64, int64)) (any, error) {
 	arc, owner := open.archive, open.owner
 	switch kind {
 	case "archive":
@@ -247,13 +249,13 @@ func (s *Server) process(ctx context.Context, sess *session, t *target, open ope
 		s.rememberTarget(ctx, sess, t, driveRef{it.Acct, it.Drive}, owner)
 		return map[string]any{"id": rec.ID}, nil
 	case "restore":
-		res, err := arc.Restore(ctx, it.ID, archive.RestoreInput{KeepCopy: keepCopy, Progress: report})
+		res, err := arc.Restore(ctx, it.ID, archive.RestoreInput{Progress: report})
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"path": res.Path, "copyKept": res.CopyKept}, nil
+		return map[string]any{"path": res.Path}, nil
 	case "delete":
-		return nil, arc.Delete(ctx, it.ID)
+		return nil, arc.Delete(ctx, it.ID, archive.DeleteInput{KeepsFile: it.KeepsFile})
 	}
 	res, err := arc.Rescan(ctx)
 	if err != nil {
@@ -384,7 +386,7 @@ func (s *Server) handleJobCreate(w http.ResponseWriter, r *http.Request, sess *s
 			}
 			drives[ref] = d
 		}
-		tasks = append(tasks, s.task(sess, d.a, t, d.open, q.Kind, q.KeepCopy, it))
+		tasks = append(tasks, s.task(sess, d.a, t, d.open, q.Kind, it))
 	}
 	j, err := s.jobs.Submit(sess.id, q.Kind, tasks)
 	if err != nil {

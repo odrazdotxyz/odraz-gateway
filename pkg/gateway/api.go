@@ -50,6 +50,7 @@ var ownCodes = []struct {
 	{archive.ErrSourceChanged, http.StatusConflict, "source_changed"},
 	{archive.ErrNotVerified, http.StatusBadGateway, "not_verified"},
 	{archive.ErrWrongTarget, http.StatusConflict, "wrong_target"},
+	{archive.ErrFileGone, http.StatusConflict, "file_gone"},
 	{archive.ErrBadRecord, http.StatusUnprocessableEntity, "bad_record"},
 	{archive.ErrManifest, http.StatusConflict, "manifest"},
 	{jobs.ErrBusy, http.StatusTooManyRequests, "busy"},

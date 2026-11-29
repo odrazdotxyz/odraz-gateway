@@ -23,7 +23,8 @@ type itemsReply struct {
 		Acct, Drive, ID, OriginalPath, Kind, TakenAt, ModTime, ArchivedAt, Mime string
 		Size                                                                    int64
 		Width, Height                                                           int
-		Placeholder, Rebuilt, Connected                                         bool
+		Placeholder, Rebuilt, Connected, OnServer                               bool
+		ServerPath                                                              string
 		Target                                                                  struct{ Endpoint, Bucket, Prefix string }
 	}
 	Problems  []struct{ Acct, Drive, Path, Error string }
@@ -198,5 +199,46 @@ func TestThumb(t *testing.T) {
 	r.handler.ServeHTTP(rec, httptest.NewRequest("GET", itemsPath, nil))
 	if rec.Code != http.StatusUnauthorized {
 		t.Errorf("without a session: %d", rec.Code)
+	}
+}
+
+func TestItemsSayWhatIsOnTheServer(t *testing.T) {
+	r := newArchiveRig(t)
+	id := r.archived()
+	if got, body := r.items(); got.Items[0].OnServer || !strings.Contains(body, `"onServer":false`) || strings.Contains(body, "serverPath") {
+		t.Fatalf("archived: %s", body)
+	}
+	r.run(jobBody("restore", item("id", id)))
+	there := func(when string) {
+		t.Helper()
+		got, body := r.items()
+		if len(got.Items) != 1 || !got.Items[0].OnServer || got.Items[0].ServerPath != photo {
+			t.Fatalf("%s: %s", when, body)
+		}
+	}
+	there("restored")
+	r.call("DELETE", targetPath, nil)
+	there("without a target")
+	r.srv.cfg.ReadOnly = true
+	there("read-only gateway")
+	r.drive.Put(photo, []byte("edited"))
+	if got, body := r.items(); got.Items[0].OnServer || strings.Contains(body, "serverPath") {
+		t.Fatalf("edited: %s", body)
+	}
+}
+
+func TestItemsWithAnUnreadableFolder(t *testing.T) {
+	r := newArchiveRig(t)
+	id := r.archived()
+	r.run(jobBody("restore", item("id", id)))
+	r.drive.Before = func(op, p string) error {
+		if op == "list" && p == "/Pictures" {
+			return errors.New("the folder is broken")
+		}
+		return nil
+	}
+	got, body := r.items()
+	if len(got.Items) != 1 || got.Items[0].OnServer || len(got.Problems) != 1 || got.Problems[0].Path != "/Pictures" {
+		t.Fatalf("%s", body)
 	}
 }
