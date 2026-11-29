@@ -20,6 +20,22 @@ jobs:
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
       - name: staticcheck
         run: go run honnef.co/go/tools/cmd/staticcheck@latest ./...
+  integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version-file: go.mod}
+      # the throwaway test servers are the ones of archive-companion, at the version go.mod requires
+      - name: archive through the API against OpenCloud, Nextcloud and MinIO
+        timeout-minutes: 15
+        run: |
+          version=$(go list -m -f '{{.Version}}' github.com/odrazdotxyz/archive-companion)
+          git clone --quiet https://github.com/odrazdotxyz/archive-companion.git "$RUNNER_TEMP/archive-companion"
+          git -C "$RUNNER_TEMP/archive-companion" checkout --quiet "${version##*-}"
+          vars=$("$RUNNER_TEMP/archive-companion/testenv/seed.sh")
+          eval "$vars"
+          go test -tags integration -race -count=1 -v -run 'TestArchiveThroughTheAPI' ./pkg/gateway
   image:
     runs-on: ubuntu-latest
     steps:
