@@ -96,7 +96,20 @@ func (c apiClient) ok(method, path string, in, out any) []byte {
 	return data
 }
 
+// job runs a job whose items must all succeed.
 func (c apiClient) job(kind string, items ...map[string]any) jobReply {
+	c.t.Helper()
+	j := c.finished(kind, items...)
+	for _, it := range j.Items {
+		if it.State != "done" {
+			c.t.Fatalf("%s %s%s: %s %s", kind, it.Path, it.ID, it.Code, it.Error)
+		}
+	}
+	return j
+}
+
+// finished runs a job to its end, however its items end.
+func (c apiClient) finished(kind string, items ...map[string]any) jobReply {
 	c.t.Helper()
 	var j jobReply
 	c.ok("POST", jobsPath, map[string]any{"kind": kind, "items": items}, &j)
@@ -106,11 +119,6 @@ func (c apiClient) job(kind string, items ...map[string]any) jobReply {
 		}
 		time.Sleep(200 * time.Millisecond)
 		c.ok("GET", jobsPath+"/"+j.ID, nil, &j)
-	}
-	for _, it := range j.Items {
-		if it.State != "done" {
-			c.t.Fatalf("%s %s%s: %s %s", kind, it.Path, it.ID, it.Code, it.Error)
-		}
 	}
 	return j
 }
@@ -214,23 +222,67 @@ func apiRoundTrip(t *testing.T, be Backend, user, secret string) {
 	if got := c.job("rescan", map[string]any{"acct": be.ID, "drive": drive}).Items[0].Result["rebuilt"]; got != float64(1) {
 		t.Fatalf("rebuilt %v", got)
 	}
-	c.job("restore", map[string]any{"acct": be.ID, "drive": drive, "id": archived[photo]})
+	item := func(id string, keepsFile bool) map[string]any {
+		return map[string]any{"acct": be.ID, "drive": drive, "id": id, "keepsFile": keepsFile}
+	}
+	plain := func(id string) map[string]any { return map[string]any{"acct": be.ID, "drive": drive, "id": id} }
+	// listed says where each item of this test is on the server, by id.
+	listed := func() map[string]string {
+		var list itemsReply
+		c.ok("GET", itemsPath, nil, &list)
+		out := map[string]string{}
+		for _, it := range list.Items {
+			if strings.HasPrefix(it.OriginalPath, folder) {
+				if it.OnServer != (it.ServerPath != "") {
+					t.Errorf("item: %+v", it)
+				}
+				out[it.ID] = it.ServerPath
+			}
+		}
+		return out
+	}
+	// A delete that expects a file that is not there deletes nothing.
+	j := c.finished("delete", item(archived[clip], true))
+	if it := j.Items[0]; it.State != "failed" || it.Code != "file_gone" {
+		t.Fatalf("delete of an archived item, keeping its file: %+v", it)
+	}
+	if _, ok := listed()[archived[clip]]; !ok {
+		t.Fatal("the item was deleted")
+	}
+	c.job("restore", plain(archived[photo]))
 	if got := c.ok("GET", "/api/v1/file"+q(photo), nil, nil); !bytes.Equal(got, contents[photo]) {
 		t.Fatal("the restored photo differs")
 	}
-	c.job("delete", map[string]any{"acct": be.ID, "drive": drive, "id": archived[clip]})
-	c.ok("GET", itemsPath, nil, &list)
-	for _, it := range list.Items {
-		if strings.HasPrefix(it.OriginalPath, folder) {
-			t.Errorf("still listed: %+v", it)
-		}
+	time.Sleep(5 * time.Second) // a server may still change the file after the upload
+	if got := listed(); len(got) != 2 || got[archived[photo]] != photo || got[archived[clip]] != "" {
+		t.Fatalf("after the restore: %v", got)
 	}
-	// The video again, so that a large file is restored too.
+	c.job("delete", item(archived[photo], true))
+	if got := c.ok("GET", "/api/v1/file"+q(photo), nil, nil); !bytes.Equal(got, contents[photo]) {
+		t.Fatal("deleting the backup touched the file")
+	}
+	c.job("delete", plain(archived[clip]))
+	if got := listed(); len(got) != 0 {
+		t.Fatalf("still listed: %v", got)
+	}
+	// The video again, so that a large file is restored too, and then archived again without an upload.
 	c.ok("PUT", "/api/v1/file"+q(clip), video, nil)
-	id, _ := c.job("archive", map[string]any{"acct": be.ID, "drive": drive, "path": clip}).Items[0].Result["id"].(string)
+	clipItem := map[string]any{"acct": be.ID, "drive": drive, "path": clip}
+	id, _ := c.job("archive", clipItem).Items[0].Result["id"].(string)
 	ids = append(ids, id)
-	c.job("restore", map[string]any{"acct": be.ID, "drive": drive, "id": id})
+	c.job("restore", plain(id))
 	if got := c.ok("GET", "/api/v1/file"+q(clip), nil, nil); !bytes.Equal(got, video) {
 		t.Fatal("the restored video differs")
 	}
+	time.Sleep(5 * time.Second)
+	if got := listed()[id]; got != clip {
+		t.Fatalf("the video is on the server at %q", got)
+	}
+	if again, _ := c.job("archive", clipItem).Items[0].Result["id"].(string); again != id {
+		t.Fatalf("archived again as %q, was %q", again, id)
+	}
+	if got, ok := listed()[id]; !ok || got != "" {
+		t.Fatalf("after archiving again: %q %v", got, ok)
+	}
+	c.job("delete", plain(id))
 }
