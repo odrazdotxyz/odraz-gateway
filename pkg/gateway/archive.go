@@ -253,9 +253,10 @@ func (s *Server) process(ctx context.Context, sess *session, t *target, open ope
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"path": res.Path}, nil
+		// copyKept is always true now; it stays for clients that read it.
+		return map[string]any{"path": res.Path, "copyKept": true}, nil
 	case "delete":
-		return nil, arc.Delete(ctx, it.ID, archive.DeleteInput{KeepsFile: it.KeepsFile})
+		return nil, arc.Delete(ctx, it.ID, archive.DeleteInput{KeepsFile: it.KeepsFile, Progress: report})
 	}
 	res, err := arc.Rescan(ctx)
 	if err != nil {

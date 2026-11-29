@@ -258,7 +258,7 @@ func TestRestoreDeleteRescanJobs(t *testing.T) {
 		t.Fatalf("rescan: %+v", j)
 	}
 	j = r.run(jobBody("restore", item("id", id)))
-	if j.Items[0].State != "done" || j.Items[0].Result["path"] != photo || len(j.Items[0].Result) != 1 || !bytes.Equal(r.drive.Data(photo), r.photo) || !r.drive.Has(archive.RecordPath(id)) {
+	if j.Items[0].State != "done" || j.Items[0].Result["path"] != photo || j.Items[0].Result["copyKept"] != true || !bytes.Equal(r.drive.Data(photo), r.photo) || !r.drive.Has(archive.RecordPath(id)) {
 		t.Fatalf("restore: %+v", j)
 	}
 	if again := r.archived(); again != id {
@@ -603,5 +603,30 @@ func TestDeleteToldTheFileStays(t *testing.T) {
 		if code, body := r.call("POST", jobsPath, jobBody(kind, it)); code != 400 || !strings.Contains(body, `"invalid_path"`) {
 			t.Errorf("%s: %d %s", kind, code, body)
 		}
+	}
+}
+
+func TestDeleteKeepingTheFileShowsTheCheck(t *testing.T) {
+	r := newArchiveRig(t)
+	id := r.archived()
+	r.run(jobBody("restore", item("id", id)))
+	started, gate := make(chan struct{}), make(chan struct{})
+	var once, open sync.Once
+	release := func() { open.Do(func() { close(gate) }) }
+	t.Cleanup(release)
+	r.drive.Before = func(op, p string) error {
+		if op == "read" && p == photo {
+			once.Do(func() { close(started); <-gate })
+		}
+		return nil
+	}
+	j := r.submit(jobBody("delete", map[string]any{"acct": "mem", "drive": "personal", "id": id, "keepsFile": true}))
+	await(t, started)
+	if code, body := r.call("GET", jobsPath+"/"+j.ID, nil); code != 200 || !strings.Contains(body, `"stage":"verifying"`) || !strings.Contains(body, fmt.Sprintf(`"total":%d`, len(r.photo))) {
+		t.Errorf("while reading: %d %s", code, body)
+	}
+	release()
+	if done := r.ended(j.ID); done.Items[0].State != "done" {
+		t.Fatalf("%+v", done)
 	}
 }

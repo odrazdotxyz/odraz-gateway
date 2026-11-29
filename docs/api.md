@@ -111,12 +111,14 @@ curl -b jar localhost:8080/api/v1/archive/items
   For everyone together: 100 unfinished jobs and 128 MiB of thumbnails. Beyond any of these, `busy`. A stage of an
   item that takes longer than 10 minutes plus its size at 256 KiB/s (a rescan: 2 hours) is stopped (`timed_out`). Send a `thumbnail` for videos: the gateway decodes none.
 * In the item list, `errors` has one message per server, naming each drive that could not be read.
-* `restore` never overwrites: its result gives the path used. The copy in the bucket **stays**, as a backup, and the
+* `restore` never overwrites: its result gives the path used. The copy in the bucket **stays**, as a backup
+  (`copyKept` is always true and `keepCopy` is ignored; both are deprecated), and the
   item stays listed with `onServer` true and `serverPath` while that file is unchanged. Archiving it again then
   uploads nothing.
 * `delete` is for good: every version of the object is removed. It never touches a file on the server. Confirm with the
   user first: with `onServer` false the copy is the only one. If you told the user that the file stays, send
-  `"keepsFile": true`; should the file be gone by then, the item fails with `file_gone` and nothing is deleted.
+  `"keepsFile": true`: the file is read first, and should it not be there with the item's content by then, the item
+  fails with `file_gone` and nothing is deleted.
 * Deleted originals stay in the storage server's trash bin, so no space is freed until that is emptied.
 
 ## Vendor differences you will meet
