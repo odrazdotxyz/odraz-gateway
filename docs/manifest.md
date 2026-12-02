@@ -53,5 +53,6 @@ Thumbnails come from the server where it has them (`files.Preview` in the SDK).
 
 ## Reference implementation
 
-`pkg/manifest` in this repository (about 100 lines, depends only on the SDK's `files.FS`). It is meant to move
-to an optional package once a second client needs it; the SDK core stays storage-only.
+`scaffold/manifest` in [odraz-go-sdk](https://github.com/odrazdotxyz/odraz-go-sdk) (it depends only on the SDK's
+`files.FS`; it moved there from this repository's `pkg/manifest`, so every Odraz application shares one
+implementation). The SDK's `scaffold` package also holds the other `/.odraz` conventions, such as favorites.

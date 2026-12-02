@@ -2,7 +2,7 @@ module github.com/odrazdotxyz/odraz-gateway
 
 go 1.26.0
 
-require github.com/odrazdotxyz/odraz-go-sdk v0.0.0-20261127163620-b35c36b864f4
+require github.com/odrazdotxyz/odraz-go-sdk v0.0.0-20261202163017-82026ebc9866
 
 require (
 	github.com/odrazdotxyz/archive-companion v0.0.0-20261129213901-f6b38620310c

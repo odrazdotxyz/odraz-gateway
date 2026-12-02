@@ -15,6 +15,7 @@ All notable changes. The format follows [Keep a Changelog](https://keepachangelo
 ### Changed
 
 - Go 1.26 is needed. `manifest.Section` can no longer be compared with `==`.
+- The manifest package moved to the SDK: use `github.com/odrazdotxyz/odraz-go-sdk/scaffold/manifest` instead of `pkg/manifest`.
 - Backend ids may not start with `@`.
 
 ### Fixed
