@@ -26,7 +26,7 @@ apps do not need it: they embed the Odraz Go SDK, which is what the gateway itse
 |---|---|
 | `cmd/odraz-gateway` | the product binary: flags and environment, nothing else |
 | `pkg/gateway` | the server as an importable package: `Config`, `New`, `Run`, `Handler` |
-| `pkg/manifest` | reads and writes `/.odraz/manifest.json` in a drive ([manifest.md](manifest.md)) |
+| the SDK's `scaffold/manifest` | reads and writes `/.odraz/manifest.json` in a drive ([manifest.md](manifest.md)) |
 | `internal/editor` | the document editor provider: JWT, formats, SSRF-safe client (no storage code) |
 | `api/openapi.yaml` | the contract; `api/api.go` embeds it for tests |
 | `examples/vanilla` | the reference UI (plain JS, no build) and its embedding as `vanilla.FS()` |
